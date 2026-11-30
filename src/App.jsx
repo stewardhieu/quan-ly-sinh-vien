@@ -638,10 +638,21 @@ const Dashboard = ({ user, config, onLogout, onChangeSource }) => {
   const [savedPresets, setSavedPresets] = useState(() => loadLocalPresets());
   const [presetSyncStatus, setPresetSyncStatus] = useState('idle');
   const [presetSyncError, setPresetSyncError] = useState(null);
-  const [activeViewId, setActiveViewId] = useState(null);
+  const [activeViewId, setActiveViewId] = useState(() => localStorage.getItem(`pka_active_view_id_${config.id}`) || null);
   const [isLibraryOpen, setIsLibraryOpen] = useState(false);
   const [libraryInitialKind, setLibraryInitialKind] = useState('all');
   const [saveModalContext, setSaveModalContext] = useState(null);
+
+  useEffect(() => {
+      setActiveViewId(localStorage.getItem(`pka_active_view_id_${config.id}`) || null);
+  }, [config.id]);
+
+  const updateActiveViewId = useCallback((nextId) => {
+      setActiveViewId(nextId);
+      const storageKey = `pka_active_view_id_${config.id}`;
+      if (nextId) localStorage.setItem(storageKey, nextId);
+      else localStorage.removeItem(storageKey);
+  }, [config.id]);
 
   const triggerToast = useCallback((msg, duration = 2500) => {
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
@@ -857,7 +868,15 @@ const Dashboard = ({ user, config, onLogout, onChangeSource }) => {
   }, []);
   const startResizing = (e, col) => { e.preventDefault(); e.stopPropagation(); resizingRef.current = { col, startX: e.clientX, startWidth: columnWidths[col] || 150 }; document.body.style.cursor = 'col-resize'; };
   const handleDragStart = (e, ci) => e.dataTransfer.setData("colIndex", ci);
-  const handleDrop = (e, ti) => { const si = parseInt(e.dataTransfer.getData("colIndex")); if (si === ti) return; const nc = [...resultState.visibleCols]; const [mc] = nc.splice(si, 1); nc.splice(ti, 0, mc); setResultState(p => ({ ...p, visibleCols: nc })); };
+  const handleDrop = (e, ti) => {
+      const si = parseInt(e.dataTransfer.getData("colIndex"));
+      if (si === ti) return;
+      const nc = [...resultState.visibleCols];
+      const [mc] = nc.splice(si, 1);
+      nc.splice(ti, 0, mc);
+      setResultState(p => ({ ...p, visibleCols: nc }));
+      setQueryConfig(p => ({ ...p, selectedCols: nc }));
+  };
 
   const addFilterCondition = () => setQueryConfig(prev => ({ ...prev, filters: [...prev.filters, { id: Date.now(), column: '', condition: 'contains', value: '', operator: 'AND' }] }));
   const removeFilterCondition = (id) => setQueryConfig(prev => ({ ...prev, filters: prev.filters.filter(f => f.id !== id) }));
@@ -1041,16 +1060,57 @@ const Dashboard = ({ user, config, onLogout, onChangeSource }) => {
       sortRules: JSON.parse(JSON.stringify(sortRules))
   });
 
-  const handleSavePresetSubmit = ({ kind, name, group, note, pinned }) => {
+  const handleSavePresetSubmit = ({ saveAction, targetPresetId, updatePayload, kind, name, group, note, pinned }) => {
       const nowIso = new Date().toISOString();
-      if (saveModalContext?.mode === 'edit' && saveModalContext?.editingId) {
+
+      if (saveAction === 'edit' && saveModalContext?.editingId) {
+          const updatedList = savedPresets.map((item) => {
+              if (item.id !== saveModalContext.editingId) return item;
+              const nextPayload = updatePayload
+                  ? (item.kind === 'filter' ? buildCurrentFilterPayload() : item.kind === 'view' ? buildCurrentViewPayload() : item.payload)
+                  : item.payload;
+              return {
+                  ...item,
+                  name,
+                  group,
+                  note,
+                  pinned,
+                  updatedAt: nowIso,
+                  sourceName: updatePayload ? (config.name || item.sourceName || '') : item.sourceName,
+                  payload: nextPayload
+              };
+          });
+          persistPresets(updatedList);
+          triggerToast(updatePayload ? `Đã cập nhật thông tin & cấu hình cho "${name}"!` : `Đã cập nhật "${name}"!`);
+          return;
+      }
+
+      if (saveAction === 'overwrite' && targetPresetId) {
+          const nextPayload = kind === 'chart'
+              ? { chart: { ...(saveModalContext?.chartPayload || {}), title: saveModalContext?.chartPayload?.title || name } }
+              : kind === 'filter'
+                  ? buildCurrentFilterPayload()
+                  : buildCurrentViewPayload();
+
           const updatedList = savedPresets.map((item) =>
-              item.id === saveModalContext.editingId
-                  ? { ...item, name, group, note, pinned, updatedAt: nowIso }
+              item.id === targetPresetId
+                  ? {
+                        ...item,
+                        name,
+                        group,
+                        note,
+                        pinned,
+                        updatedAt: nowIso,
+                        sourceName: config.name || item.sourceName || '',
+                        payload: nextPayload
+                    }
                   : item
           );
           persistPresets(updatedList);
-          triggerToast(`Đã cập nhật "${name}"!`);
+          if (kind === 'view') {
+              updateActiveViewId(targetPresetId);
+          }
+          triggerToast(`Đã cập nhật đè "${name}"!`);
           return;
       }
 
@@ -1082,26 +1142,37 @@ const Dashboard = ({ user, config, onLogout, onChangeSource }) => {
       const nextList = [newPreset, ...savedPresets];
       persistPresets(nextList);
       if (kind === 'view') {
-          setActiveViewId(id);
+          updateActiveViewId(id);
       }
       triggerToast(`Đã lưu "${name}" vào thư viện!`);
   };
 
-  const handleOverwriteActiveView = () => {
-      if (!activeView) return;
+  const handleOverwritePresetItem = (targetItem) => {
+      if (!targetItem) return;
       const nowIso = new Date().toISOString();
+      const nextPayload = targetItem.kind === 'filter'
+          ? buildCurrentFilterPayload()
+          : buildCurrentViewPayload();
       const updatedList = savedPresets.map((item) =>
-          item.id === activeView.id
+          item.id === targetItem.id
               ? {
                     ...item,
                     updatedAt: nowIso,
                     sourceName: config.name || item.sourceName || '',
-                    payload: buildCurrentViewPayload()
+                    payload: nextPayload
                 }
               : item
       );
       persistPresets(updatedList);
-      triggerToast(`Đã cập nhật đè View "${activeView.name}"!`);
+      if (targetItem.kind === 'view') {
+          updateActiveViewId(targetItem.id);
+      }
+      triggerToast(`Đã cập nhật đè cấu hình hiện tại vào "${targetItem.name}"!`);
+  };
+
+  const handleOverwriteActiveView = () => {
+      if (!activeView) return;
+      handleOverwritePresetItem(activeView);
   };
 
   const handleDuplicatePreset = (item) => {
@@ -1131,7 +1202,7 @@ const Dashboard = ({ user, config, onLogout, onChangeSource }) => {
       recordDeletedPreset(id);
       const nextList = savedPresets.filter((item) => item.id !== id);
       persistPresets(nextList);
-      if (activeViewId === id) setActiveViewId(null);
+      if (activeViewId === id) updateActiveViewId(null);
       triggerToast('Đã xóa mẫu khỏi thư viện.');
   };
 
@@ -1194,7 +1265,7 @@ const Dashboard = ({ user, config, onLogout, onChangeSource }) => {
       if (item.kind === 'view') {
           setKpis(Array.isArray(p.kpis) ? p.kpis : []);
           setCharts(Array.isArray(p.charts) ? p.charts : []);
-          setActiveViewId(item.id);
+          updateActiveViewId(item.id);
           setView(p.activeView === 'analytics' ? 'analytics' : 'table');
       } else {
           if (!resultState.isExecuted) setView('table');
@@ -1370,10 +1441,21 @@ const Dashboard = ({ user, config, onLogout, onChangeSource }) => {
                 )}
             </button>
 
+            {activeView && (
+                <button
+                    onClick={handleOverwriteActiveView}
+                    className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded transition-colors shadow-sm ${isActiveViewDirty ? 'bg-amber-600 hover:bg-amber-700 text-white' : 'bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200'}`}
+                    title={`Cập nhật đè cấu hình hiện tại vào View "${activeView.name}"`}
+                >
+                    <Save size={14} />
+                    <span className="hidden md:inline">Cập nhật View</span>
+                </button>
+            )}
+
             <button
                 onClick={() => openSaveCurrentModal('create')}
                 className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-blue-900 hover:bg-blue-800 rounded transition-colors shadow-sm"
-                title="Lưu View hoặc bộ tiêu chí hiện tại"
+                title="Lưu View mới hoặc chọn mẫu cũ để cập nhật đè"
             >
                 <BookmarkPlus size={14} />
                 <span className="hidden md:inline">Lưu View</span>
@@ -1415,28 +1497,26 @@ const Dashboard = ({ user, config, onLogout, onChangeSource }) => {
                         <span className="text-slate-500">Đang mở:</span>
                         <span className="font-bold text-blue-900 max-w-[180px] truncate">{activeView.name}</span>
                         {isActiveViewDirty && (
-                            <>
-                                <span className="text-[10px] font-semibold bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded">
-                                    Đã chỉnh sửa
-                                </span>
-                                <button
-                                    onClick={handleOverwriteActiveView}
-                                    className="px-2 py-0.5 bg-blue-900 text-white rounded text-[11px] font-bold hover:bg-blue-800 flex items-center gap-1"
-                                    title="Lưu đè thay đổi vào View này"
-                                >
-                                    <Save size={11} /> Lưu đè
-                                </button>
-                                <button
-                                    onClick={() => openSaveCurrentModal('save_as')}
-                                    className="px-2 py-0.5 bg-white text-slate-700 border border-slate-300 rounded text-[11px] font-semibold hover:bg-slate-100 flex items-center gap-1"
-                                    title="Lưu thành một View mới riêng biệt"
-                                >
-                                    <CopyPlus size={11} /> Lưu mới
-                                </button>
-                            </>
+                            <span className="text-[10px] font-semibold bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded">
+                                Đã chỉnh sửa
+                            </span>
                         )}
                         <button
-                            onClick={() => setActiveViewId(null)}
+                            onClick={handleOverwriteActiveView}
+                            className={`px-2 py-0.5 rounded text-[11px] font-bold flex items-center gap-1 transition-colors ${isActiveViewDirty ? 'bg-amber-600 text-white hover:bg-amber-700' : 'bg-blue-900 text-white hover:bg-blue-800'}`}
+                            title="Cập nhật đè cấu hình hiện tại vào View này"
+                        >
+                            <Save size={11} /> Cập nhật
+                        </button>
+                        <button
+                            onClick={() => openSaveCurrentModal('save_as')}
+                            className="px-2 py-0.5 bg-white text-slate-700 border border-slate-300 rounded text-[11px] font-semibold hover:bg-slate-100 flex items-center gap-1"
+                            title="Lưu thành một View mới riêng biệt"
+                        >
+                            <CopyPlus size={11} /> Lưu mới
+                        </button>
+                        <button
+                            onClick={() => updateActiveViewId(null)}
                             className="text-slate-400 hover:text-red-500 ml-1"
                             title="Bỏ liên kết View đang mở"
                         >
@@ -1594,6 +1674,8 @@ const Dashboard = ({ user, config, onLogout, onChangeSource }) => {
           initialData={saveModalContext}
           existingGroups={existingPresetGroups}
           summaryText={saveModalContext?.summaryText || ''}
+          existingPresets={savedPresets}
+          defaultTargetId={activeViewId}
       />
       <SavedLibraryModal
           isOpen={isLibraryOpen}
@@ -1604,6 +1686,7 @@ const Dashboard = ({ user, config, onLogout, onChangeSource }) => {
           syncError={presetSyncError}
           onSyncNow={() => syncSavedPresets(true)}
           onApplyPreset={handleApplyPreset}
+          onOverwritePreset={handleOverwritePresetItem}
           onEditPreset={openEditPresetModal}
           onDuplicatePreset={handleDuplicatePreset}
           onTogglePin={handleTogglePinPreset}

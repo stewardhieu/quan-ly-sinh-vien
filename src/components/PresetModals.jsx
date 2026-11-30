@@ -3,7 +3,7 @@ import { motion } from 'framer-motion';
 import {
     Bookmark, BookmarkPlus, BookmarkCheck, Pin, PinOff, Clock, Tag, Layers,
     CopyPlus, Search, X, Play, Pencil, Trash2, Check, RefreshCw, Cloud,
-    Filter, BarChart3, LayoutTemplate, AlertCircle
+    Filter, BarChart3, LayoutTemplate, AlertCircle, Save
 } from 'lucide-react';
 import { DEFAULT_PRESET_GROUPS, formatDateTimeVN } from '../presetStorage';
 
@@ -70,29 +70,70 @@ export const SavePresetModal = ({
     onSave,
     initialData,
     existingGroups = [],
-    summaryText = ''
+    summaryText = '',
+    existingPresets = [],
+    defaultTargetId = null
 }) => {
+    const [saveAction, setSaveAction] = useState('new');
+    const [targetPresetId, setTargetPresetId] = useState('');
     const [kind, setKind] = useState('view');
     const [name, setName] = useState('');
     const [group, setGroup] = useState('Chung');
     const [note, setNote] = useState('');
     const [pinned, setPinned] = useState(false);
+    const [updatePayloadOnEdit, setUpdatePayloadOnEdit] = useState(false);
     const [error, setError] = useState('');
     const inputRef = useRef(null);
 
     const isEditingMetadata = initialData?.mode === 'edit';
     const isChartLocked = initialData?.lockKind === 'chart' || initialData?.kind === 'chart';
 
+    const overwriteCandidates = useMemo(
+        () => existingPresets.filter((p) => p.kind === kind),
+        [existingPresets, kind]
+    );
+
+    const applyCandidateMetadata = (presetObj) => {
+        if (!presetObj) return;
+        setName(presetObj.name || '');
+        setGroup(presetObj.group || 'Chung');
+        setNote(presetObj.note || '');
+        setPinned(Boolean(presetObj.pinned));
+    };
+
     useEffect(() => {
         if (!isOpen) return;
-        setKind(initialData?.kind || 'view');
-        setName(initialData?.name || '');
-        setGroup(initialData?.group || 'Chung');
-        setNote(initialData?.note || '');
-        setPinned(Boolean(initialData?.pinned));
+        const initAction = initialData?.initialAction === 'overwrite' ? 'overwrite' : 'new';
+        const initKind = initialData?.kind || 'view';
+        setSaveAction(initAction);
+        setKind(initKind);
+        setUpdatePayloadOnEdit(false);
         setError('');
+
+        if (initAction === 'overwrite') {
+            const candidates = existingPresets.filter((p) => p.kind === initKind);
+            const preferred = candidates.find((p) => p.id === (initialData?.targetId || defaultTargetId)) || candidates[0];
+            if (preferred) {
+                setTargetPresetId(preferred.id);
+                applyCandidateMetadata(preferred);
+            } else {
+                setSaveAction('new');
+                setTargetPresetId('');
+                setName(initialData?.name || '');
+                setGroup(initialData?.group || 'Chung');
+                setNote(initialData?.note || '');
+                setPinned(Boolean(initialData?.pinned));
+            }
+        } else {
+            setTargetPresetId('');
+            setName(initialData?.name || '');
+            setGroup(initialData?.group || 'Chung');
+            setNote(initialData?.note || '');
+            setPinned(Boolean(initialData?.pinned));
+        }
+
         setTimeout(() => inputRef.current?.focus(), 80);
-    }, [isOpen, initialData]);
+    }, [isOpen, initialData, existingPresets, defaultTargetId]);
 
     useEffect(() => {
         if (!isOpen) return;
@@ -103,6 +144,44 @@ export const SavePresetModal = ({
         return () => window.removeEventListener('keydown', onKey);
     }, [isOpen, onClose]);
 
+    const handleSwitchAction = (nextAction) => {
+        setSaveAction(nextAction);
+        setError('');
+        if (nextAction === 'overwrite') {
+            const preferred = overwriteCandidates.find((p) => p.id === (targetPresetId || defaultTargetId)) || overwriteCandidates[0];
+            if (preferred) {
+                setTargetPresetId(preferred.id);
+                applyCandidateMetadata(preferred);
+            }
+        } else {
+            setName(initialData?.name || '');
+            setGroup(initialData?.group || 'Chung');
+            setNote(initialData?.note || '');
+            setPinned(Boolean(initialData?.pinned));
+        }
+    };
+
+    const handleKindChange = (nextKind) => {
+        setKind(nextKind);
+        setError('');
+        if (saveAction === 'overwrite') {
+            const candidates = existingPresets.filter((p) => p.kind === nextKind);
+            const preferred = candidates.find((p) => p.id === defaultTargetId) || candidates[0];
+            if (preferred) {
+                setTargetPresetId(preferred.id);
+                applyCandidateMetadata(preferred);
+            } else {
+                setTargetPresetId('');
+            }
+        }
+    };
+
+    const handleTargetSelect = (id) => {
+        setTargetPresetId(id);
+        const found = overwriteCandidates.find((p) => p.id === id);
+        if (found) applyCandidateMetadata(found);
+    };
+
     const suggestedGroups = useMemo(() => {
         const merged = new Set([...existingGroups, ...DEFAULT_PRESET_GROUPS]);
         return Array.from(merged).filter(Boolean);
@@ -112,6 +191,12 @@ export const SavePresetModal = ({
 
     const handleSubmit = (e) => {
         e.preventDefault();
+        if (saveAction === 'overwrite' && !isEditingMetadata) {
+            if (!targetPresetId) {
+                setError('Vui lòng chọn mẫu cần cập nhật đè.');
+                return;
+            }
+        }
         const trimmedName = name.trim();
         if (!trimmedName) {
             setError('Vui lòng nhập tên gợi nhớ cho mẫu.');
@@ -119,6 +204,9 @@ export const SavePresetModal = ({
             return;
         }
         onSave({
+            saveAction: isEditingMetadata ? 'edit' : saveAction,
+            targetPresetId,
+            updatePayload: isEditingMetadata ? updatePayloadOnEdit : true,
             kind,
             name: trimmedName,
             group: group.trim() || 'Chung',
@@ -129,12 +217,12 @@ export const SavePresetModal = ({
     };
 
     const modalTitle = isEditingMetadata
-        ? 'Chỉnh sửa thông tin mẫu'
+        ? 'Chỉnh sửa mẫu đã lưu'
         : isChartLocked
             ? 'Lưu mẫu biểu đồ vào thư viện'
             : initialData?.mode === 'save_as'
                 ? 'Lưu thành bản mẫu mới'
-                : 'Lưu View / Bộ tiêu chí';
+                : 'Lưu hoặc Cập nhật View / Bộ lọc';
 
     return (
         <div
@@ -145,7 +233,7 @@ export const SavePresetModal = ({
                 initial={{ opacity: 0, scale: 0.95 }}
                 animate={{ opacity: 1, scale: 1 }}
                 exit={{ opacity: 0, scale: 0.95 }}
-                className="bg-white w-full max-w-md rounded-xl shadow-2xl border border-slate-200 overflow-hidden"
+                className="bg-white w-full max-w-md rounded-xl shadow-2xl border border-slate-200 overflow-hidden max-h-[92vh] flex flex-col"
                 onClick={(e) => e.stopPropagation()}
             >
                 <div className="px-5 py-4 border-b border-slate-100 flex justify-between items-center bg-slate-50">
@@ -157,16 +245,35 @@ export const SavePresetModal = ({
                     </button>
                 </div>
 
-                <form onSubmit={handleSubmit} className="p-5 space-y-4 text-sm">
+                <form onSubmit={handleSubmit} className="p-5 space-y-4 text-sm overflow-y-auto">
+                    {!isEditingMetadata && existingPresets.length > 0 && initialData?.mode !== 'save_as' && (
+                        <div className="grid grid-cols-2 p-1 bg-slate-100 rounded-lg border border-slate-200">
+                            <button
+                                type="button"
+                                onClick={() => handleSwitchAction('new')}
+                                className={`py-1.5 px-3 rounded-md text-xs font-bold transition-all ${saveAction === 'new' ? 'bg-white text-blue-900 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
+                            >
+                                + Lưu mẫu mới
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => handleSwitchAction('overwrite')}
+                                className={`py-1.5 px-3 rounded-md text-xs font-bold transition-all ${saveAction === 'overwrite' ? 'bg-white text-amber-800 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
+                            >
+                                ↻ Cập nhật mẫu đã có
+                            </button>
+                        </div>
+                    )}
+
                     {!isEditingMetadata && !isChartLocked && (
                         <div>
                             <label className="block text-xs font-bold text-slate-500 uppercase mb-1.5">
-                                Loại muốn lưu
+                                Loại dữ liệu lưu
                             </label>
                             <div className="grid grid-cols-2 gap-2">
                                 <button
                                     type="button"
-                                    onClick={() => setKind('view')}
+                                    onClick={() => handleKindChange('view')}
                                     className={`p-2.5 rounded-lg border text-left transition-all ${kind === 'view' ? 'border-blue-600 bg-blue-50 text-blue-900 ring-1 ring-blue-600' : 'border-slate-200 hover:bg-slate-50 text-slate-600'}`}
                                 >
                                     <div className="font-bold text-xs flex items-center gap-1.5">
@@ -178,7 +285,7 @@ export const SavePresetModal = ({
                                 </button>
                                 <button
                                     type="button"
-                                    onClick={() => setKind('filter')}
+                                    onClick={() => handleKindChange('filter')}
                                     className={`p-2.5 rounded-lg border text-left transition-all ${kind === 'filter' ? 'border-amber-600 bg-amber-50 text-amber-900 ring-1 ring-amber-600' : 'border-slate-200 hover:bg-slate-50 text-slate-600'}`}
                                 >
                                     <div className="font-bold text-xs flex items-center gap-1.5">
@@ -192,11 +299,57 @@ export const SavePresetModal = ({
                         </div>
                     )}
 
+                    {!isEditingMetadata && saveAction === 'overwrite' && (
+                        <div className="p-3 bg-amber-50/70 border border-amber-200 rounded-lg space-y-1.5">
+                            <label className="block text-xs font-bold text-amber-900">
+                                Chọn mẫu muốn cập nhật đè:
+                            </label>
+                            {overwriteCandidates.length > 0 ? (
+                                <select
+                                    value={targetPresetId}
+                                    onChange={(e) => handleTargetSelect(e.target.value)}
+                                    className="w-full px-3 py-2 border border-amber-300 rounded-lg text-xs font-semibold bg-white text-slate-800 focus:ring-2 focus:ring-amber-500 outline-none"
+                                >
+                                    {overwriteCandidates.map((c) => (
+                                        <option key={c.id} value={c.id}>
+                                            [{c.group || 'Chung'}] {c.name} (Sửa: {formatDateTimeVN(c.updatedAt || c.createdAt)})
+                                        </option>
+                                    ))}
+                                </select>
+                            ) : (
+                                <p className="text-xs text-amber-800">
+                                    Chưa có {KIND_META[kind]?.label?.toLowerCase()} nào để cập nhật. Hãy chuyển sang tab &quot;Lưu mẫu mới&quot;.
+                                </p>
+                            )}
+                        </div>
+                    )}
+
                     {summaryText && (
                         <div className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-600">
-                            <span className="font-semibold text-slate-700">Nội dung: </span>
+                            <span className="font-semibold text-slate-700">
+                                {saveAction === 'overwrite' ? 'Cấu hình hiện tại sẽ ghi đè: ' : 'Nội dung: '}
+                            </span>
                             {summaryText}
                         </div>
+                    )}
+
+                    {isEditingMetadata && kind !== 'chart' && (
+                        <label className="flex items-start gap-2.5 p-2.5 rounded-lg border border-amber-200 bg-amber-50/60 cursor-pointer hover:bg-amber-50 transition-colors">
+                            <input
+                                type="checkbox"
+                                checked={updatePayloadOnEdit}
+                                onChange={(e) => setUpdatePayloadOnEdit(e.target.checked)}
+                                className="rounded text-amber-700 focus:ring-amber-700 mt-0.5"
+                            />
+                            <div className="text-xs">
+                                <div className="font-bold text-amber-900">
+                                    Đồng thời cập nhật đè cấu hình hiện tại vào mẫu này
+                                </div>
+                                <div className="text-[11px] text-amber-700 mt-0.5">
+                                    Lưu lại bộ lọc, cột, sắp xếp, biểu đồ &amp; KPI đang hiển thị trên màn hình
+                                </div>
+                            </div>
+                        </label>
                     )}
 
                     <div>
@@ -282,9 +435,15 @@ export const SavePresetModal = ({
                         </button>
                         <button
                             type="submit"
-                            className="px-4 py-2 text-xs font-bold bg-blue-900 text-white rounded-lg hover:bg-blue-800 flex items-center gap-1.5 shadow-sm"
+                            disabled={saveAction === 'overwrite' && overwriteCandidates.length === 0}
+                            className={`px-4 py-2 text-xs font-bold text-white rounded-lg flex items-center gap-1.5 shadow-sm disabled:opacity-50 ${saveAction === 'overwrite' ? 'bg-amber-700 hover:bg-amber-800' : 'bg-blue-900 hover:bg-blue-800'}`}
                         >
-                            <Check size={15} /> {isEditingMetadata ? 'Lưu thay đổi' : 'Lưu mẫu'}
+                            {saveAction === 'overwrite' ? <Save size={15} /> : <Check size={15} />}
+                            {isEditingMetadata
+                                ? 'Lưu thay đổi'
+                                : saveAction === 'overwrite'
+                                    ? 'Cập nhật đè mẫu này'
+                                    : 'Lưu mẫu mới'}
                         </button>
                     </div>
                 </form>
@@ -302,6 +461,7 @@ export const SavedLibraryModal = ({
     syncError,
     onSyncNow,
     onApplyPreset,
+    onOverwritePreset,
     onEditPreset,
     onDuplicatePreset,
     onTogglePin,
@@ -314,12 +474,14 @@ export const SavedLibraryModal = ({
     const [searchTerm, setSearchTerm] = useState('');
     const [sortOrder, setSortOrder] = useState('updated_desc');
     const [confirmDeleteId, setConfirmDeleteId] = useState(null);
+    const [confirmOverwriteId, setConfirmOverwriteId] = useState(null);
     const searchRef = useRef(null);
 
     useEffect(() => {
         if (!isOpen) return;
         setKindFilter(initialKindFilter || 'all');
         setConfirmDeleteId(null);
+        setConfirmOverwriteId(null);
         setTimeout(() => searchRef.current?.focus(), 80);
 
         const onKey = (e) => {
@@ -402,7 +564,7 @@ export const SavedLibraryModal = ({
                                 Thư viện View & Mẫu Biểu đồ
                             </h3>
                             <p className="text-xs text-slate-500">
-                                Gọi nhanh cấu hình lọc, biểu đồ và KPI qua các phiên làm việc & Google Sheet
+                                Áp dụng nhanh, cập nhật đè cấu hình hiện tại hoặc quản lý nhóm mẫu
                             </p>
                         </div>
                     </div>
@@ -439,7 +601,7 @@ export const SavedLibraryModal = ({
                             }}
                             className="px-3 py-1.5 bg-blue-900 text-white rounded-lg text-xs font-bold hover:bg-blue-800 flex items-center gap-1.5"
                         >
-                            <BookmarkPlus size={14} /> Lưu hiện tại
+                            <BookmarkPlus size={14} /> Lưu / Cập nhật
                         </button>
 
                         <button
@@ -558,6 +720,7 @@ export const SavedLibraryModal = ({
                                 const KindIcon = meta.Icon;
                                 const isActive = activeViewId === item.id;
                                 const isConfirmingDelete = confirmDeleteId === item.id;
+                                const isConfirmingOverwrite = confirmOverwriteId === item.id;
 
                                 return (
                                     <div
@@ -612,13 +775,13 @@ export const SavedLibraryModal = ({
                                                     <Clock size={10} /> Sửa: {formatDateTimeVN(item.updatedAt || item.createdAt)}
                                                 </div>
                                                 {item.sourceName && (
-                                                    <div className="truncate max-w-[180px]" title={`Tạo từ nguồn: ${item.sourceName}`}>
+                                                    <div className="truncate max-w-[160px]" title={`Tạo từ nguồn: ${item.sourceName}`}>
                                                         Nguồn: {item.sourceName}
                                                     </div>
                                                 )}
                                             </div>
 
-                                            <div className="flex items-center gap-1">
+                                            <div className="flex flex-wrap items-center gap-1">
                                                 <button
                                                     type="button"
                                                     onClick={() => {
@@ -630,6 +793,35 @@ export const SavedLibraryModal = ({
                                                     <Play size={12} fill="currentColor" />
                                                     {item.kind === 'chart' ? 'Thêm vào' : 'Áp dụng'}
                                                 </button>
+
+                                                {(item.kind === 'view' || item.kind === 'filter') && onOverwritePreset && (
+                                                    isConfirmingOverwrite ? (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => {
+                                                                onOverwritePreset(item);
+                                                                setConfirmOverwriteId(null);
+                                                            }}
+                                                            className="px-2 py-1.5 bg-amber-600 text-white rounded-lg text-[11px] font-bold hover:bg-amber-700 flex items-center gap-1"
+                                                            title="Xác nhận lưu đè bộ lọc & biểu đồ hiện tại vào mẫu này"
+                                                        >
+                                                            <Save size={12} /> Lưu đè?
+                                                        </button>
+                                                    ) : (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => {
+                                                                setConfirmOverwriteId(item.id);
+                                                                setConfirmDeleteId(null);
+                                                            }}
+                                                            className="px-2 py-1.5 bg-amber-50 text-amber-800 border border-amber-200 rounded-lg text-xs font-semibold hover:bg-amber-100 flex items-center gap-1 transition-colors"
+                                                            title="Cập nhật bộ lọc / biểu đồ hiện tại vào mẫu này"
+                                                        >
+                                                            <Save size={12} /> Cập nhật
+                                                        </button>
+                                                    )
+                                                )}
+
                                                 <button
                                                     type="button"
                                                     onClick={() => onEditPreset(item)}
@@ -660,7 +852,10 @@ export const SavedLibraryModal = ({
                                                 ) : (
                                                     <button
                                                         type="button"
-                                                        onClick={() => setConfirmDeleteId(item.id)}
+                                                        onClick={() => {
+                                                            setConfirmDeleteId(item.id);
+                                                            setConfirmOverwriteId(null);
+                                                        }}
                                                         className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors"
                                                         title="Xóa mẫu"
                                                     >
