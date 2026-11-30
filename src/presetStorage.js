@@ -260,6 +260,7 @@ export const createViewSignature = ({ queryConfig, bulkFilterMode, sortRules, kp
             operation: k.operation || 'count_match',
             targetValue: k.targetValue || '',
             color: k.color || 'blue',
+            customColor: k.customColor || '',
             conditions: Array.isArray(k.conditions)
                 ? k.conditions.map((c) => ({
                     column: c.column || '',
@@ -275,6 +276,7 @@ export const createViewSignature = ({ queryConfig, bulkFilterMode, sortRules, kp
             x: c.x || '',
             segmentBy: c.segmentBy || '',
             sortBy: c.sortBy || 'name_asc',
+            limit: c.limit || 20,
             showTotal: c.showTotal !== false
         }))
     });
