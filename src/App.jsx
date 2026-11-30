@@ -5,7 +5,7 @@ import * as XLSX from 'xlsx'; // Import thư viện Excel
 import { motion, AnimatePresence } from 'framer-motion';
 import { 
   PieChart, Pie, Cell, BarChart, Bar, LineChart, Line, AreaChart, Area,
-  XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip, ResponsiveContainer, Legend
+  XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip, ResponsiveContainer, Legend, LabelList
 } from 'recharts';
 import { 
   Search, RefreshCw, Undo, Redo, LayoutTemplate, Table as TableIcon, PieChart as ChartIcon, 
@@ -1113,10 +1113,72 @@ const Dashboard = ({ user, config, onLogout, onChangeSource }) => {
 };
 
 // --- CHART COMPONENTS ---
+const CustomChartTooltip = ({ active, payload, label, grandTotal }) => {
+    if (!active || !payload || !payload.length) return null;
+
+    const rowPayload = payload[0]?.payload;
+    const total = typeof rowPayload?._total === 'number'
+        ? rowPayload._total
+        : payload.reduce((sum, entry) => sum + (Number(entry.value) || 0), 0);
+
+    const activeItems = payload.length > 1
+        ? payload.filter(entry => Number(entry.value) > 0)
+        : payload;
+    const displayItems = activeItems.length > 0 ? activeItems : payload;
+
+    return (
+        <div className="bg-white/95 backdrop-blur-sm p-3 rounded-lg shadow-xl border border-slate-200 text-xs max-w-xs z-50">
+            <div className="font-bold text-blue-900 border-b border-slate-100 pb-1.5 mb-1.5 flex justify-between items-center gap-4">
+                <span className="truncate">{label || payload[0]?.name}</span>
+                <span className="bg-blue-100 text-blue-900 px-1.5 py-0.5 rounded font-extrabold whitespace-nowrap">
+                    Tổng: {total.toLocaleString('vi-VN')}
+                </span>
+            </div>
+            <div className="space-y-1 max-h-48 overflow-y-auto">
+                {displayItems.map((entry, idx) => {
+                    const val = Number(entry.value) || 0;
+                    const pct = total > 0 ? ((val / total) * 100).toFixed(1) : '0.0';
+                    return (
+                        <div key={idx} className="flex items-center justify-between gap-3">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                                <span
+                                    className="w-2.5 h-2.5 rounded-sm shrink-0"
+                                    style={{ backgroundColor: entry.color || entry.fill || '#003366' }}
+                                />
+                                <span className="text-slate-700 truncate">{entry.name}:</span>
+                            </div>
+                            <div className="font-bold text-slate-900 whitespace-nowrap">
+                                {val.toLocaleString('vi-VN')}
+                                {payload.length > 1 && (
+                                    <span className="text-[10px] font-normal text-slate-400 ml-1">({pct}%)</span>
+                                )}
+                            </div>
+                        </div>
+                    );
+                })}
+            </div>
+            {payload.length > 1 && (
+                <div className="mt-2 pt-1.5 border-t border-slate-200 flex justify-between items-center font-bold text-blue-900">
+                    <span>Tổng cộng (Sum):</span>
+                    <span>
+                        {total.toLocaleString('vi-VN')}
+                        {grandTotal > 0 && (
+                            <span className="text-[10px] font-normal text-slate-500 ml-1">
+                                ({((total / grandTotal) * 100).toFixed(1)}%)
+                            </span>
+                        )}
+                    </span>
+                </div>
+            )}
+        </div>
+    );
+};
+
 const ChartCard = ({ config, data, onDelete, onUpdate }) => {
     const type = config.type || 'bar';
     const xAxis = config.x || '';
     const segmentBy = config.segmentBy || '';
+    const showTotal = config.showTotal !== false;
     
     const columns = Object.keys(data[0] || {}).filter(c => c !== '_isBlank');
 
@@ -1127,24 +1189,51 @@ const ChartCard = ({ config, data, onDelete, onUpdate }) => {
     const processed = useMemo(() => {
         const validData = data.filter(d => !d._isBlank);
         const segments = segmentBy ? [...new Set(validData.map(r => r[segmentBy] || 'N/A'))].sort() : ['count'];
+        const segmentTotals = {};
+        segments.forEach(seg => segmentTotals[seg] = 0);
+
         const grouped = validData.reduce((acc, row) => {
             const xVal = row[xAxis] || 'N/A';
             if (!acc[xVal]) {
-                acc[xVal] = { name: xVal };
+                acc[xVal] = { name: xVal, _total: 0 };
                 segments.forEach(seg => acc[xVal][seg] = 0);
             }
             const segKey = segmentBy ? (row[segmentBy] || 'N/A') : 'count';
             acc[xVal][segKey] += 1;
+            acc[xVal]._total += 1;
+            segmentTotals[segKey] = (segmentTotals[segKey] || 0) + 1;
             return acc;
         }, {});
 
         return {
             data: Object.values(grouped).sort((a,b) => b.count - a.count).slice(0, 20),
-            keys: segments
+            keys: segments,
+            segmentTotals,
+            grandTotal: validData.length
         };
     }, [data, xAxis, segmentBy]);
 
     const COLORS = ['#003366', '#FF8042', '#00C49F', '#FFBB28', '#FF4444', '#8884d8', '#82ca9d'];
+
+    const renderTotalLabel = (props) => {
+        const { x, y, width, value } = props;
+        if (value === undefined || value === null || Number(value) <= 0) return null;
+        const centerX = (Number(x) || 0) + (Number(width) || 0) / 2;
+        const topY = (Number(y) || 0) - 5;
+        return (
+            <text
+                x={centerX}
+                y={topY}
+                fill="#1e3a8a"
+                textAnchor="middle"
+                dominantBaseline="auto"
+                fontSize={10}
+                fontWeight="700"
+            >
+                {Number(value).toLocaleString('vi-VN')}
+            </text>
+        );
+    };
     
     const renderContent = () => {
         const Cmp = { bar: BarChart, line: LineChart, area: AreaChart, pie: PieChart }[type] || BarChart;
@@ -1154,7 +1243,7 @@ const ChartCard = ({ config, data, onDelete, onUpdate }) => {
                 <ResponsiveContainer width="100%" height="100%">
                     <PieChart>
                         <Pie data={processed.data} dataKey={processed.keys[0]} nameKey="name" cx="50%" cy="50%" outerRadius={80} label>{processed.data.map((e,i)=> <Cell key={i} fill={COLORS[i%COLORS.length]}/>)}</Pie>
-                        <RechartsTooltip /><Legend />
+                        <RechartsTooltip content={<CustomChartTooltip grandTotal={processed.grandTotal} />} /><Legend />
                     </PieChart>
                 </ResponsiveContainer>
              );
@@ -1162,19 +1251,38 @@ const ChartCard = ({ config, data, onDelete, onUpdate }) => {
 
         return (
             <ResponsiveContainer width="100%" height="100%">
-                <Cmp data={processed.data}>
+                <Cmp data={processed.data} margin={{ top: 22, right: 10, left: 0, bottom: 0 }}>
                     <CartesianGrid strokeDasharray="3 3" />
                     <XAxis dataKey="name" height={60} tick={{fontSize: 10}} interval={0} angle={-30} textAnchor="end"/>
                     <YAxis />
-                    <RechartsTooltip />
-                    <Legend />
+                    <RechartsTooltip content={<CustomChartTooltip grandTotal={processed.grandTotal} />} />
+                    <Legend
+                        formatter={(value, entry) => {
+                            if (!segmentBy) return value;
+                            const segTotal = processed.segmentTotals[entry.dataKey];
+                            return segTotal !== undefined ? `${value} (${segTotal.toLocaleString('vi-VN')})` : value;
+                        }}
+                    />
                     {processed.keys.map((key, idx) => {
                         const color = COLORS[idx % COLORS.length];
-                        const props = { key, dataKey: key, fill: color, stroke: color, stackId: segmentBy ? 'a' : undefined, name: key === 'count' ? 'Số lượng' : key };
-                        if (type === 'bar') return <Bar {...props} />;
-                        if (type === 'line') return <Line type="monotone" {...props} strokeWidth={2} />;
-                        if (type === 'area') return <Area type="monotone" {...props} />;
-                        return <Bar {...props} />;
+                        const isLastSegment = idx === processed.keys.length - 1;
+                        const props = {
+                            key,
+                            dataKey: key,
+                            fill: color,
+                            stroke: color,
+                            stackId: segmentBy ? 'a' : undefined,
+                            name: key === 'count' ? 'Số lượng' : key,
+                            isAnimationActive: false
+                        };
+                        const totalLabel = showTotal && isLastSegment ? (
+                            <LabelList dataKey="_total" content={renderTotalLabel} />
+                        ) : null;
+
+                        if (type === 'bar') return <Bar {...props}>{totalLabel}</Bar>;
+                        if (type === 'line') return <Line type="monotone" {...props} strokeWidth={2}>{!segmentBy && totalLabel}</Line>;
+                        if (type === 'area') return <Area type="monotone" {...props}>{totalLabel}</Area>;
+                        return <Bar {...props}>{totalLabel}</Bar>;
                     })}
                 </Cmp>
             </ResponsiveContainer>
@@ -1196,10 +1304,22 @@ const ChartCard = ({ config, data, onDelete, onUpdate }) => {
                                 <option value="">(Không)</option>
                                 {columns.map(c=><option key={c} value={c}>{c}</option>)}
                             </select>
+                            <button
+                                onClick={() => updateConfig('showTotal', !showTotal)}
+                                className={`text-[11px] px-2 py-0.5 rounded border whitespace-nowrap transition-colors ${showTotal ? 'bg-blue-50 text-blue-800 border-blue-200 font-semibold' : 'bg-slate-50 text-slate-400 border-slate-200'}`}
+                                title="Bật/tắt hiển thị số tổng trên cột"
+                            >
+                                ∑ Hiện tổng
+                            </button>
                         </>
                     )}
                 </div>
-                <button onClick={onDelete} className="text-slate-300 hover:text-red-500"><X size={16}/></button>
+                <div className="flex items-center gap-2">
+                    <span className="text-[11px] font-bold text-blue-900 bg-blue-50 px-2 py-0.5 rounded whitespace-nowrap">
+                        Tổng: {processed.grandTotal.toLocaleString('vi-VN')}
+                    </span>
+                    <button onClick={onDelete} className="text-slate-300 hover:text-red-500"><X size={16}/></button>
+                </div>
             </div>
             <div className="flex-1 min-h-0 text-xs font-medium">{renderContent()}</div>
         </motion.div>
