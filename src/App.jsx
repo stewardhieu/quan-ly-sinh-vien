@@ -11,8 +11,20 @@ import {
   Search, RefreshCw, Undo, Redo, LayoutTemplate, Table as TableIcon, PieChart as ChartIcon, 
   Settings, LogOut, FileSpreadsheet, Check, Filter, List, Copy, Play, X, Plus, Trash2, ChevronDown, 
   GripVertical, ChevronUp, History, Database, ArrowLeft, ArrowRight, BarChart3, ArrowUpDown, ArrowUp, ArrowDown,
-  CheckCircle2, CheckSquare, Square, Split, ListFilter, RotateCcw, UploadCloud, Cloud, Pencil, Save, AlertCircle, ClipboardCheck, CloudCog, MousePointer2, Calculator
+  CheckCircle2, CheckSquare, Square, Split, ListFilter, RotateCcw, UploadCloud, Cloud, Pencil, Save, AlertCircle, ClipboardCheck, CloudCog, MousePointer2, Calculator,
+  Bookmark, BookmarkPlus, Pin, CopyPlus
 } from 'lucide-react';
+import {
+  loadLocalPresets,
+  saveLocalPresets,
+  recordDeletedPreset,
+  clearDeletedPreset,
+  syncPresetsWithDrive,
+  writePresetsToDrive,
+  createViewSignature,
+  collectMissingColumns
+} from './presetStorage';
+import { SavePresetModal, SavedLibraryModal, summarizePreset } from './components/PresetModals';
 
 // --- CẤU HÌNH ---
 const API_KEY = import.meta.env.VITE_GOOGLE_API_KEY;
@@ -614,12 +626,70 @@ const Dashboard = ({ user, config, onLogout, onChangeSource }) => {
   const [columnWidths, setColumnWidths] = useState({});
   const tableRef = useRef(null);
   const resizingRef = useRef(null);
+  const toastTimerRef = useRef(null);
+  const hasLoadedSheetConfigRef = useRef(false);
+  const pendingPresetApplyRef = useRef(null);
 
-  const triggerToast = (msg) => {
+  useEffect(() => {
+      hasLoadedSheetConfigRef.current = false;
+  }, [config.id]);
+
+  // --- SAVED VIEWS & PRESETS STATE ---
+  const [savedPresets, setSavedPresets] = useState(() => loadLocalPresets());
+  const [presetSyncStatus, setPresetSyncStatus] = useState('idle');
+  const [presetSyncError, setPresetSyncError] = useState(null);
+  const [activeViewId, setActiveViewId] = useState(null);
+  const [isLibraryOpen, setIsLibraryOpen] = useState(false);
+  const [libraryInitialKind, setLibraryInitialKind] = useState('all');
+  const [saveModalContext, setSaveModalContext] = useState(null);
+
+  const triggerToast = useCallback((msg, duration = 2500) => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
       setToastMsg(msg);
       setShowToast(true);
-      setTimeout(() => setShowToast(false), 2000);
-  };
+      toastTimerRef.current = setTimeout(() => setShowToast(false), duration);
+  }, []);
+
+  const syncSavedPresets = useCallback(async (showFeedback = false) => {
+      if (!user?.accessToken) return;
+      setPresetSyncStatus('syncing');
+      setPresetSyncError(null);
+      try {
+          const merged = await syncPresetsWithDrive(user.accessToken, API_KEY);
+          setSavedPresets(merged);
+          setPresetSyncStatus('synced');
+          if (showFeedback) triggerToast('Đã đồng bộ thư viện mẫu với Google Drive!');
+      } catch (err) {
+          console.error('Lỗi đồng bộ thư viện mẫu:', err);
+          setPresetSyncStatus('error');
+          setPresetSyncError(
+              err.response && (err.response.status === 401 || err.response.status === 403)
+                  ? 'Phiên Google Drive hết hạn hoặc thiếu quyền truy cập.'
+                  : 'Không thể đồng bộ Google Drive lúc này.'
+          );
+          if (showFeedback) triggerToast('Không thể đồng bộ Drive, dữ liệu vẫn được lưu cục bộ.');
+      }
+  }, [user?.accessToken, triggerToast]);
+
+  useEffect(() => {
+      syncSavedPresets(false);
+  }, [syncSavedPresets]);
+
+  const persistPresets = useCallback(async (nextPresets) => {
+      setSavedPresets(nextPresets);
+      saveLocalPresets(nextPresets);
+      if (!user?.accessToken) return;
+      setPresetSyncStatus('syncing');
+      setPresetSyncError(null);
+      try {
+          await writePresetsToDrive(nextPresets, user.accessToken, API_KEY);
+          setPresetSyncStatus('synced');
+      } catch (err) {
+          console.error('Lỗi lưu thư viện mẫu lên Drive:', err);
+          setPresetSyncStatus('error');
+          setPresetSyncError('Chưa lưu được lên Drive (đã lưu trên trình duyệt).');
+      }
+  }, [user?.accessToken]);
 
   const resetFilters = () => {
       const findCol = (keywords) => allColumns.find(c => keywords.some(k => c.toLowerCase().includes(k)));
@@ -738,7 +808,13 @@ const Dashboard = ({ user, config, onLogout, onChangeSource }) => {
             return rowObject;
         });
         setRawData(formattedData); setAllColumns(headers); 
-        await loadConfigFromSheet();
+        if (!hasLoadedSheetConfigRef.current && !pendingPresetApplyRef.current) {
+            await loadConfigFromSheet();
+            hasLoadedSheetConfigRef.current = true;
+        } else {
+            hasLoadedSheetConfigRef.current = true;
+            setIsConfigLoaded(true);
+        }
         setQueryConfig(prev => { 
             if (prev.selectedCols.length === 0) {
                 const findCol = (keywords) => headers.find(c => keywords.some(k => c.toLowerCase().includes(k)));
@@ -760,6 +836,7 @@ const Dashboard = ({ user, config, onLogout, onChangeSource }) => {
 
   useEffect(() => {
       const handleShortcut = (e) => {
+          if (isLibraryOpen || saveModalContext || isModalOpen || activeSuggestionFilter || isSortModalOpen) return;
           if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') runQuery();
       };
       window.addEventListener('keydown', handleShortcut);
@@ -791,7 +868,7 @@ const Dashboard = ({ user, config, onLogout, onChangeSource }) => {
       if (activeSuggestionFilter) { updateFilter(activeSuggestionFilter, 'value', value); setActiveSuggestionFilter(null); }
   };
 
-  const checkCondition = (row, filter) => {
+  const checkCondition = useCallback((row, filter) => {
       if (!filter.column || !filter.value) return true; 
       const cellVal = String(row[filter.column] || '').toLowerCase();
       const searchVals = String(filter.value).split(/[,;]+/).map(s => s.trim()).filter(s => s);
@@ -808,37 +885,34 @@ const Dashboard = ({ user, config, onLogout, onChangeSource }) => {
               default: return true;
           }
       });
-  };
+  }, []);
 
-  const runQuery = () => {
-    setHistory(prev => ({ past: [...prev.past, { config: { ...queryConfig }, result: { ...resultState } }], future: [] }));
-    let filtered = [...rawData];
+  const computeFilteredData = useCallback((sourceData, columnsList, cfg, filterMode) => {
+    let filtered = [...sourceData];
     let orderedData = [];
 
     // LỌC THEO PASTE EXCEL (CHỈNH SỬA: Chèn dòng trắng nếu không tìm thấy)
-    if (queryConfig.bulkFilter.values.trim() && queryConfig.bulkFilter.column) {
-      const targetCol = queryConfig.bulkFilter.column;
-      // Dùng \n để tách theo từng dòng Excel
-      const rawValues = queryConfig.bulkFilter.values.split(/[\n\r]+/).map(s => s.trim()).filter(s => s !== ''); 
+    if (cfg?.bulkFilter?.values?.trim() && cfg?.bulkFilter?.column) {
+      const targetCol = cfg.bulkFilter.column;
+      const rawValues = cfg.bulkFilter.values.split(/[\n\r]+/).map(s => s.trim()).filter(s => s !== ''); 
       
       if (rawValues.length > 0) {
           rawValues.forEach(val => {
               let matches = [];
               const cellValLower = val.toLowerCase();
 
-              if (bulkFilterMode === 'exact') {
-                  matches = filtered.filter(row => String(row[targetCol]).trim().toLowerCase() === cellValLower);
+              if (filterMode === 'exact') {
+                  matches = filtered.filter(row => String(row[targetCol] || '').trim().toLowerCase() === cellValLower);
               } else {
-                  matches = filtered.filter(row => checkSmartMatch(String(row[targetCol]), val));
+                  matches = filtered.filter(row => checkSmartMatch(String(row[targetCol] || ''), val));
               }
 
               if (matches.length > 0) {
-                  orderedData.push(...matches); // Nếu có thì nhét vào
+                  orderedData.push(...matches);
               } else {
-                  // KHÔNG TÌM THẤY -> TẠO DÒNG TRẮNG (Chống lệch dòng)
                   const blankRow = { _isBlank: true };
-                  allColumns.forEach(col => blankRow[col] = ''); // Các cột khác rỗng
-                  blankRow[targetCol] = val; // Trả lại mã vừa tìm để dễ đối chiếu
+                  columnsList.forEach(col => blankRow[col] = '');
+                  blankRow[targetCol] = val;
                   orderedData.push(blankRow);
               }
           });
@@ -847,9 +921,9 @@ const Dashboard = ({ user, config, onLogout, onChangeSource }) => {
     }
 
     filtered = filtered.filter(row => {
-        if (row._isBlank) return true; // Bỏ qua lọc chi tiết nếu là dòng trắng vừa chèn
+        if (row._isBlank) return true;
         let result = true; 
-        queryConfig.filters.forEach((filter, index) => {
+        (cfg?.filters || []).forEach((filter, index) => {
             const isMatch = checkCondition(row, filter);
             if (index === 0) result = isMatch;
             else if (filter.operator === 'AND') result = result && isMatch;
@@ -858,10 +932,300 @@ const Dashboard = ({ user, config, onLogout, onChangeSource }) => {
         return result;
     });
 
+    return filtered;
+  }, [checkCondition]);
+
+  const runQuery = useCallback(() => {
+    setHistory(prev => ({ past: [...prev.past, { config: { ...queryConfig }, result: { ...resultState } }], future: [] }));
+    const filtered = computeFilteredData(rawData, allColumns, queryConfig, bulkFilterMode);
     setResultState({ data: filtered, visibleCols: queryConfig.selectedCols, isExecuted: true });
     setCurrentPage(1); setSortRules([]); 
     setView('table'); if (window.innerWidth < 768) setIsQueryBuilderOpen(false);
+  }, [rawData, allColumns, queryConfig, bulkFilterMode, resultState, computeFilteredData]);
+
+  // --- PRESET HANDLERS ---
+  const activeView = useMemo(
+      () => savedPresets.find((p) => p.id === activeViewId && p.kind === 'view') || null,
+      [savedPresets, activeViewId]
+  );
+
+  const isActiveViewDirty = useMemo(() => {
+      if (!activeView || !activeView.payload) return false;
+      const currentSig = createViewSignature({ queryConfig, bulkFilterMode, sortRules, kpis, charts });
+      const baseSig = createViewSignature(activeView.payload);
+      return currentSig !== baseSig;
+  }, [activeView, queryConfig, bulkFilterMode, sortRules, kpis, charts]);
+
+  const existingPresetGroups = useMemo(
+      () => Array.from(new Set(savedPresets.map((p) => p.group).filter(Boolean))),
+      [savedPresets]
+  );
+
+  const pinnedPresets = useMemo(
+      () => savedPresets.filter((p) => p.pinned),
+      [savedPresets]
+  );
+
+  const savedChartPresets = useMemo(
+      () => savedPresets.filter((p) => p.kind === 'chart'),
+      [savedPresets]
+  );
+
+  const openSaveCurrentModal = (mode = 'create') => {
+      setSaveModalContext({
+          mode,
+          kind: 'view',
+          name: mode === 'save_as' && activeView ? `${activeView.name} (Bản sao)` : '',
+          group: activeView?.group || 'Chung',
+          note: '',
+          pinned: false,
+          summaryText: summarizePreset({
+              kind: 'view',
+              payload: { queryConfig, sortRules, kpis, charts }
+          })
+      });
   };
+
+  const openSaveChartModal = (chartConfig) => {
+      const autoTitle = chartConfig.title?.trim()
+          || (chartConfig.segmentBy
+              ? `${chartConfig.x} theo ${chartConfig.segmentBy}`
+              : `Thống kê ${chartConfig.x || 'biểu đồ'}`);
+      const cleanChart = {
+          title: chartConfig.title || '',
+          type: chartConfig.type || 'bar',
+          x: chartConfig.x || '',
+          segmentBy: chartConfig.segmentBy || '',
+          sortBy: chartConfig.sortBy || 'name_asc',
+          showTotal: chartConfig.showTotal !== false
+      };
+      setSaveModalContext({
+          mode: 'create',
+          lockKind: 'chart',
+          kind: 'chart',
+          name: autoTitle,
+          group: activeView?.group || 'Chung',
+          note: '',
+          pinned: false,
+          chartPayload: cleanChart,
+          summaryText: summarizePreset({ kind: 'chart', payload: { chart: cleanChart } })
+      });
+  };
+
+  const openEditPresetModal = (item) => {
+      setSaveModalContext({
+          mode: 'edit',
+          editingId: item.id,
+          kind: item.kind,
+          lockKind: item.kind === 'chart' ? 'chart' : undefined,
+          name: item.name,
+          group: item.group || 'Chung',
+          note: item.note || '',
+          pinned: Boolean(item.pinned),
+          summaryText: summarizePreset(item)
+      });
+  };
+
+  const buildCurrentViewPayload = () => ({
+      queryConfig: JSON.parse(JSON.stringify(queryConfig)),
+      bulkFilterMode,
+      sortRules: JSON.parse(JSON.stringify(sortRules)),
+      kpis: JSON.parse(JSON.stringify(kpis)),
+      charts: JSON.parse(JSON.stringify(charts)),
+      activeView: view
+  });
+
+  const buildCurrentFilterPayload = () => ({
+      queryConfig: JSON.parse(JSON.stringify(queryConfig)),
+      bulkFilterMode,
+      sortRules: JSON.parse(JSON.stringify(sortRules))
+  });
+
+  const handleSavePresetSubmit = ({ kind, name, group, note, pinned }) => {
+      const nowIso = new Date().toISOString();
+      if (saveModalContext?.mode === 'edit' && saveModalContext?.editingId) {
+          const updatedList = savedPresets.map((item) =>
+              item.id === saveModalContext.editingId
+                  ? { ...item, name, group, note, pinned, updatedAt: nowIso }
+                  : item
+          );
+          persistPresets(updatedList);
+          triggerToast(`Đã cập nhật "${name}"!`);
+          return;
+      }
+
+      const id = `preset_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      let payload;
+      if (kind === 'chart') {
+          const chartBase = saveModalContext?.chartPayload || {};
+          payload = { chart: { ...chartBase, title: chartBase.title || name } };
+      } else if (kind === 'filter') {
+          payload = buildCurrentFilterPayload();
+      } else {
+          payload = buildCurrentViewPayload();
+      }
+
+      const newPreset = {
+          id,
+          kind,
+          name,
+          group,
+          note,
+          pinned,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          sourceName: config.name || '',
+          payload
+      };
+
+      clearDeletedPreset(id);
+      const nextList = [newPreset, ...savedPresets];
+      persistPresets(nextList);
+      if (kind === 'view') {
+          setActiveViewId(id);
+      }
+      triggerToast(`Đã lưu "${name}" vào thư viện!`);
+  };
+
+  const handleOverwriteActiveView = () => {
+      if (!activeView) return;
+      const nowIso = new Date().toISOString();
+      const updatedList = savedPresets.map((item) =>
+          item.id === activeView.id
+              ? {
+                    ...item,
+                    updatedAt: nowIso,
+                    sourceName: config.name || item.sourceName || '',
+                    payload: buildCurrentViewPayload()
+                }
+              : item
+      );
+      persistPresets(updatedList);
+      triggerToast(`Đã cập nhật đè View "${activeView.name}"!`);
+  };
+
+  const handleDuplicatePreset = (item) => {
+      const nowIso = new Date().toISOString();
+      const id = `preset_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const cloned = {
+          ...JSON.parse(JSON.stringify(item)),
+          id,
+          name: `${item.name} (Bản sao)`,
+          pinned: false,
+          createdAt: nowIso,
+          updatedAt: nowIso
+      };
+      clearDeletedPreset(id);
+      persistPresets([cloned, ...savedPresets]);
+      triggerToast(`Đã nhân bản "${item.name}"`);
+  };
+
+  const handleTogglePinPreset = (id) => {
+      const nextList = savedPresets.map((item) =>
+          item.id === id ? { ...item, pinned: !item.pinned } : item
+      );
+      persistPresets(nextList);
+  };
+
+  const handleDeletePreset = (id) => {
+      recordDeletedPreset(id);
+      const nextList = savedPresets.filter((item) => item.id !== id);
+      persistPresets(nextList);
+      if (activeViewId === id) setActiveViewId(null);
+      triggerToast('Đã xóa mẫu khỏi thư viện.');
+  };
+
+  const handleApplyPreset = (item) => {
+      if (!item || !item.payload) return;
+      const missingCols = collectMissingColumns(item, allColumns);
+
+      if (item.kind === 'chart') {
+          const chartCfg = item.payload.chart || {};
+          const newChart = {
+              ...chartCfg,
+              id: Date.now() + Math.floor(Math.random() * 1000),
+              title: chartCfg.title || item.name
+          };
+          setCharts((prev) => [...prev, newChart]);
+
+          if (!resultState.isExecuted && rawData.length > 0) {
+              const filtered = computeFilteredData(rawData, allColumns, queryConfig, bulkFilterMode);
+              const visible = queryConfig.selectedCols.length > 0 ? queryConfig.selectedCols : allColumns.slice(0, 5);
+              setResultState({ data: filtered, visibleCols: visible, isExecuted: true });
+          }
+          setView('analytics');
+          if (missingCols.length > 0) {
+              triggerToast(`Đã thêm biểu đồ "${item.name}". Lưu ý thiếu cột: ${missingCols.join(', ')}`, 4500);
+          } else {
+              triggerToast(`Đã thêm biểu đồ "${item.name}"`);
+          }
+          return;
+      }
+
+      setHistory((prev) => ({
+          past: [...prev.past, { config: { ...queryConfig }, result: { ...resultState } }],
+          future: []
+      }));
+
+      const p = item.payload;
+      const rawSelected = p.queryConfig?.selectedCols || [];
+      const validSelected = allColumns.length > 0
+          ? rawSelected.filter((c) => allColumns.includes(c))
+          : rawSelected;
+      const finalCols = validSelected.length > 0 ? validSelected : allColumns.slice(0, 5);
+
+      const nextQuery = {
+          selectedCols: finalCols,
+          bulkFilter: p.queryConfig?.bulkFilter
+              ? { ...p.queryConfig.bulkFilter }
+              : { column: '', values: '' },
+          filters: Array.isArray(p.queryConfig?.filters) && p.queryConfig.filters.length > 0
+              ? p.queryConfig.filters.map((f, idx) => ({ ...f, id: f.id || Date.now() + idx }))
+              : [{ id: Date.now(), column: '', condition: 'contains', value: '', operator: 'AND' }]
+      };
+      const nextBulkMode = p.bulkFilterMode || 'exact';
+      const nextSortRules = Array.isArray(p.sortRules) ? [...p.sortRules] : [];
+
+      setQueryConfig(nextQuery);
+      setBulkFilterMode(nextBulkMode);
+      setSortRules(nextSortRules);
+      setCurrentPage(1);
+
+      if (item.kind === 'view') {
+          setKpis(Array.isArray(p.kpis) ? p.kpis : []);
+          setCharts(Array.isArray(p.charts) ? p.charts : []);
+          setActiveViewId(item.id);
+          setView(p.activeView === 'analytics' ? 'analytics' : 'table');
+      } else {
+          if (!resultState.isExecuted) setView('table');
+      }
+
+      if (rawData.length > 0) {
+          const filtered = computeFilteredData(rawData, allColumns, nextQuery, nextBulkMode);
+          setResultState({ data: filtered, visibleCols: finalCols, isExecuted: true });
+          pendingPresetApplyRef.current = null;
+      } else {
+          pendingPresetApplyRef.current = item;
+      }
+      if (window.innerWidth < 768) setIsQueryBuilderOpen(false);
+
+      if (missingCols.length > 0) {
+          triggerToast(
+              `Đã áp dụng "${item.name}". Lưu ý ${missingCols.length} cột không có ở Sheet này: ${missingCols.slice(0, 3).join(', ')}`,
+              5000
+          );
+      } else {
+          triggerToast(`Đã áp dụng "${item.name}"!`);
+      }
+  };
+
+  useEffect(() => {
+      if (rawData.length > 0 && pendingPresetApplyRef.current) {
+          const pendingItem = pendingPresetApplyRef.current;
+          pendingPresetApplyRef.current = null;
+          handleApplyPreset(pendingItem);
+      }
+  });
 
   const getColumnOptions = useCallback((colName) => {
       if (!colName || !rawData.length) return [];
@@ -901,18 +1265,6 @@ const Dashboard = ({ user, config, onLogout, onChangeSource }) => {
   const getSelectionRange = useCallback(() => { const { start, end } = selection; if (start.row === null) return null; return { minR: Math.min(start.row, end.row), maxR: Math.max(start.row, end.row), minC: Math.min(start.col, end.col), maxC: Math.max(start.col, end.col) }; }, [selection]);
   const handleCopyAll = () => { if (!resultState.data.length) return; const headers = resultState.visibleCols.join('\t'); const body = resultState.data.map(row => resultState.visibleCols.map(col => formatValue(row[col])).join('\t')).join('\n'); secureCopy(`${headers}\n${body}`).then(() => triggerToast(`Đã copy toàn bộ ${resultState.data.length} dòng!`)); };
   
-  const handleCopy = useCallback(async () => { 
-      const rg = getSelectionRange(); 
-      if (!rg || !resultState.data.length) return; 
-      const pageData = itemsPerPage === 'all' ? sortedData : sortedData.slice((currentPage - 1) * itemsPerPage, currentPage * itemsPerPage); 
-      const rows = pageData.slice(rg.minR, rg.maxR + 1); 
-      const cols = resultState.visibleCols; 
-      const txt = rows.map(r => { const vals = []; for (let c = rg.minC; c <= rg.maxC; c++) vals.push(formatValue(r[cols[c]])); return vals.join('\t'); }).join('\n'); 
-      await secureCopy(txt);
-      triggerToast('Đã copy dữ liệu chọn!');
-  }, [getSelectionRange, resultState, currentPage, itemsPerPage]);
-
-  useEffect(() => { const kd = (e) => { if ((e.ctrlKey || e.metaKey) && e.key === 'c') { e.preventDefault(); handleCopy(); } }; window.addEventListener('keydown', kd); return () => window.removeEventListener('keydown', kd); }, [handleCopy]);
   const isCellSelected = (r, c) => { const rg = getSelectionRange(); return rg && r >= rg.minR && r <= rg.maxR && c >= rg.minC && c <= rg.maxC; };
   const filteredColumns = allColumns.filter(c => c.toLowerCase().includes(colSearchTerm.toLowerCase()));
 
@@ -947,6 +1299,32 @@ const Dashboard = ({ user, config, onLogout, onChangeSource }) => {
   const totalPages = itemsPerPage === 'all' ? 1 : Math.ceil(sortedData.length / itemsPerPage);
   const handleItemsPerPageChange = (val) => { setItemsPerPage(val === 'all' ? 'all' : Number(val)); setCurrentPage(1); };
 
+  const handleCopy = useCallback(async () => { 
+      const rg = getSelectionRange(); 
+      if (!rg || !resultState.data.length) return; 
+      const pageData = itemsPerPage === 'all' ? sortedData : sortedData.slice((currentPage - 1) * itemsPerPage, currentPage * itemsPerPage); 
+      const rows = pageData.slice(rg.minR, rg.maxR + 1); 
+      const cols = resultState.visibleCols; 
+      const txt = rows.map(r => { const vals = []; for (let c = rg.minC; c <= rg.maxC; c++) vals.push(formatValue(r[cols[c]])); return vals.join('\t'); }).join('\n'); 
+      await secureCopy(txt);
+      triggerToast('Đã copy dữ liệu chọn!');
+  }, [getSelectionRange, resultState, sortedData, currentPage, itemsPerPage, triggerToast]);
+
+  useEffect(() => {
+      const kd = (e) => {
+          if ((e.ctrlKey || e.metaKey) && e.key === 'c') {
+              const tag = document.activeElement?.tagName;
+              const isEditingText = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || document.activeElement?.isContentEditable;
+              if (isEditingText || isLibraryOpen || saveModalContext) return;
+              if (selection.start.row === null || view !== 'table') return;
+              e.preventDefault();
+              handleCopy();
+          }
+      };
+      window.addEventListener('keydown', kd);
+      return () => window.removeEventListener('keydown', kd);
+  }, [handleCopy, isLibraryOpen, saveModalContext, selection.start.row, view]);
+
   const activeFilterObj = queryConfig.filters.find(f => f.id === activeSuggestionFilter);
   const suggestionOptions = activeFilterObj ? getColumnOptions(activeFilterObj.column) : [];
   const suggestionInitialValue = activeFilterObj ? activeFilterObj.value : "";
@@ -968,12 +1346,38 @@ const Dashboard = ({ user, config, onLogout, onChangeSource }) => {
     <div className="min-h-screen bg-slate-100 flex flex-col font-sans text-slate-800">
       <header className="bg-white border-b border-slate-200 px-4 md:px-6 py-3 flex items-center justify-between sticky top-0 z-30 shadow-sm">
         <div className="flex items-center gap-3"><div className="bg-blue-900 text-white p-2 rounded hidden md:block"><LayoutTemplate size={20} /></div><div><h1 className="font-bold text-blue-900 leading-tight text-sm md:text-base">{config.name || 'PKA MANAGEMENT'}</h1><p className="text-xs text-slate-500 hidden md:block">Hệ thống Tra cứu & Phân tích dữ liệu</p></div></div>
-        <div className="flex items-center gap-2 md:gap-4">
+        <div className="flex items-center gap-2 md:gap-3">
             
             <div className="bg-slate-50 border border-slate-200 rounded-full px-3 py-1 flex items-center gap-2">
                 <Cloud size={14} className="text-slate-400"/>
                 {renderSaveStatus()}
             </div>
+
+            <button
+                onClick={() => {
+                    setLibraryInitialKind('all');
+                    setIsLibraryOpen(true);
+                }}
+                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-blue-900 bg-blue-50 hover:bg-blue-100 rounded border border-blue-200 transition-colors"
+                title="Mở thư viện View & Mẫu Biểu đồ đã lưu"
+            >
+                <Bookmark size={14} />
+                <span className="hidden sm:inline">Thư viện mẫu</span>
+                {savedPresets.length > 0 && (
+                    <span className="bg-blue-900 text-white text-[10px] px-1.5 py-0.2 rounded-full">
+                        {savedPresets.length}
+                    </span>
+                )}
+            </button>
+
+            <button
+                onClick={() => openSaveCurrentModal('create')}
+                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-blue-900 hover:bg-blue-800 rounded transition-colors shadow-sm"
+                title="Lưu View hoặc bộ tiêu chí hiện tại"
+            >
+                <BookmarkPlus size={14} />
+                <span className="hidden md:inline">Lưu View</span>
+            </button>
 
             <button onClick={onChangeSource} className="flex items-center gap-2 px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded border border-slate-200 transition-colors"><Database size={14} /> <span className="hidden md:inline">Đổi nguồn</span></button>
             <button onClick={() => fetchGoogleSheetData()} className="p-2 text-blue-700 bg-blue-50 rounded hover:bg-blue-100" title="Tải lại"><RefreshCw size={18} /></button>
@@ -984,6 +1388,64 @@ const Dashboard = ({ user, config, onLogout, onChangeSource }) => {
 
       <main className="flex-1 p-3 md:p-6 overflow-hidden flex flex-col gap-4 md:gap-6">
         {loadError && (<div className="bg-red-50 text-red-700 p-4 rounded-lg border border-red-200 flex items-center justify-between"><span>{loadError}</span><button onClick={() => setLoadError(null)}><X size={18}/></button></div>)}
+
+        {(pinnedPresets.length > 0 || activeView) && (
+            <div className="bg-white rounded-xl shadow-sm border border-slate-200 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] font-bold text-slate-400 uppercase flex items-center gap-1 mr-1">
+                        <Pin size={12} className="text-amber-500" /> Truy cập nhanh:
+                    </span>
+                    {pinnedPresets.map((item) => {
+                        const isCur = activeViewId === item.id;
+                        return (
+                            <button
+                                key={item.id}
+                                onClick={() => handleApplyPreset(item)}
+                                className={`px-2.5 py-1 rounded-full text-xs font-medium border transition-colors flex items-center gap-1.5 ${isCur ? 'bg-blue-900 text-white border-blue-900' : item.kind === 'chart' ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100' : item.kind === 'filter' ? 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100' : 'bg-blue-50 text-blue-900 border-blue-200 hover:bg-blue-100'}`}
+                                title={`${item.group || 'Chung'} · ${summarizePreset(item)}`}
+                            >
+                                <span>{item.name}</span>
+                            </button>
+                        );
+                    })}
+                </div>
+
+                {activeView && (
+                    <div className="flex flex-wrap items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1 text-xs">
+                        <span className="text-slate-500">Đang mở:</span>
+                        <span className="font-bold text-blue-900 max-w-[180px] truncate">{activeView.name}</span>
+                        {isActiveViewDirty && (
+                            <>
+                                <span className="text-[10px] font-semibold bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded">
+                                    Đã chỉnh sửa
+                                </span>
+                                <button
+                                    onClick={handleOverwriteActiveView}
+                                    className="px-2 py-0.5 bg-blue-900 text-white rounded text-[11px] font-bold hover:bg-blue-800 flex items-center gap-1"
+                                    title="Lưu đè thay đổi vào View này"
+                                >
+                                    <Save size={11} /> Lưu đè
+                                </button>
+                                <button
+                                    onClick={() => openSaveCurrentModal('save_as')}
+                                    className="px-2 py-0.5 bg-white text-slate-700 border border-slate-300 rounded text-[11px] font-semibold hover:bg-slate-100 flex items-center gap-1"
+                                    title="Lưu thành một View mới riêng biệt"
+                                >
+                                    <CopyPlus size={11} /> Lưu mới
+                                </button>
+                            </>
+                        )}
+                        <button
+                            onClick={() => setActiveViewId(null)}
+                            className="text-slate-400 hover:text-red-500 ml-1"
+                            title="Bỏ liên kết View đang mở"
+                        >
+                            <X size={13} />
+                        </button>
+                    </div>
+                )}
+            </div>
+        )}
 
         <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-4 md:p-5 flex flex-col gap-4">
             <div className="flex justify-between items-center border-b border-slate-100 pb-2 cursor-pointer" onClick={() => setIsQueryBuilderOpen(!isQueryBuilderOpen)}>
@@ -1098,7 +1560,25 @@ const Dashboard = ({ user, config, onLogout, onChangeSource }) => {
                                 className={`p-2 border border-slate-300 whitespace-nowrap overflow-hidden cursor-cell ${isCellSelected(rIdx, cIdx) ? 'bg-blue-600 text-white' : ''}`}>{formatValue(row[col])}</td>))}</tr>))}</tbody></table></div>
                             <div className="bg-white border-t border-slate-200 p-2 flex justify-between items-center"><div className="flex items-center gap-2"><span className="text-xs text-slate-500">Hiển thị:</span><select className="text-xs border border-slate-300 rounded p-1" value={itemsPerPage} onChange={(e) => handleItemsPerPageChange(e.target.value)}><option value="50">50 dòng</option><option value="100">100 dòng</option><option value="500">500 dòng</option><option value="1000">1000 dòng</option><option value="all">Tất cả</option></select><span className="text-xs text-slate-500 ml-2">{itemsPerPage !== 'all' ? `${(currentPage - 1) * itemsPerPage + 1} - ${Math.min(currentPage * itemsPerPage, sortedData.length)} / ${sortedData.length}` : `Toàn bộ ${sortedData.length} dòng`}</span></div>{itemsPerPage !== 'all' && (<div className="flex gap-2"><button disabled={currentPage === 1} onClick={() => setCurrentPage(p => p - 1)} className="p-1 rounded hover:bg-slate-100 disabled:opacity-50"><ArrowLeft size={16}/></button><button disabled={currentPage === totalPages} onClick={() => setCurrentPage(p => p + 1)} className="p-1 rounded hover:bg-slate-100 disabled:opacity-50"><ArrowRight size={16}/></button></div>)}</div>
                         </>
-                    ) : ( <SuperAnalytics data={resultState.data} charts={charts} kpis={kpis} setCharts={setCharts} addKPI={addKPI} removeKPI={removeKPI} onUpdate={updateChart} columns={allColumns} /> )
+                    ) : (
+                        <SuperAnalytics
+                            data={resultState.data}
+                            charts={charts}
+                            kpis={kpis}
+                            setCharts={setCharts}
+                            addKPI={addKPI}
+                            removeKPI={removeKPI}
+                            onUpdate={updateChart}
+                            columns={allColumns}
+                            savedChartPresets={savedChartPresets}
+                            onApplySavedChart={handleApplyPreset}
+                            onSaveChartRequest={openSaveChartModal}
+                            onOpenLibrary={(kind = 'chart') => {
+                                setLibraryInitialKind(kind);
+                                setIsLibraryOpen(true);
+                            }}
+                        />
+                    )
                 )}
             </div>
         </div>
@@ -1107,6 +1587,30 @@ const Dashboard = ({ user, config, onLogout, onChangeSource }) => {
       <ColumnSelectorModal isOpen={isModalOpen} onClose={() => setIsModalOpen(false)} columns={allColumns} onSelect={handleColumnSelect} />
       <MultiValueSelectModal isOpen={!!activeSuggestionFilter} onClose={() => setActiveSuggestionFilter(null)} options={suggestionOptions} initialValue={suggestionInitialValue} onSave={handleSuggestionSave} title="Chọn giá trị từ cột" />
       <AdvancedSortModal isOpen={isSortModalOpen} onClose={() => setIsSortModalOpen(false)} columns={allColumns} sortRules={sortRules} onApply={setSortRules} />
+      <SavePresetModal
+          isOpen={!!saveModalContext}
+          onClose={() => setSaveModalContext(null)}
+          onSave={handleSavePresetSubmit}
+          initialData={saveModalContext}
+          existingGroups={existingPresetGroups}
+          summaryText={saveModalContext?.summaryText || ''}
+      />
+      <SavedLibraryModal
+          isOpen={isLibraryOpen}
+          onClose={() => setIsLibraryOpen(false)}
+          presets={savedPresets}
+          activeViewId={activeViewId}
+          syncStatus={presetSyncStatus}
+          syncError={presetSyncError}
+          onSyncNow={() => syncSavedPresets(true)}
+          onApplyPreset={handleApplyPreset}
+          onEditPreset={openEditPresetModal}
+          onDuplicatePreset={handleDuplicatePreset}
+          onTogglePin={handleTogglePinPreset}
+          onDeletePreset={handleDeletePreset}
+          onOpenSaveCurrent={() => openSaveCurrentModal('create')}
+          initialKindFilter={libraryInitialKind}
+      />
       <ToastNotification message={toastMsg} isVisible={showToast} onClose={() => setShowToast(false)} />
     </div>
   );
@@ -1174,12 +1678,13 @@ const CustomChartTooltip = ({ active, payload, label, grandTotal }) => {
     );
 };
 
-const ChartCard = ({ config, data, onDelete, onUpdate }) => {
+const ChartCard = ({ config, data, onDelete, onUpdate, onSaveChart }) => {
     const type = config.type || 'bar';
     const xAxis = config.x || '';
     const segmentBy = config.segmentBy || '';
     const showTotal = config.showTotal !== false;
     const sortBy = config.sortBy || 'name_asc';
+    const title = config.title || '';
     
     const columns = Object.keys(data[0] || {}).filter(c => c !== '_isBlank');
 
@@ -1306,8 +1811,32 @@ const ChartCard = ({ config, data, onDelete, onUpdate }) => {
     };
 
     return (
-        <motion.div initial={{opacity:0, scale:0.95}} animate={{opacity:1, scale:1}} className="bg-white p-4 rounded-xl shadow-sm border border-slate-200 h-96 flex flex-col">
-            <div className="flex flex-wrap justify-between items-center mb-4 border-b border-slate-100 pb-2 gap-2">
+        <motion.div initial={{opacity:0, scale:0.95}} animate={{opacity:1, scale:1}} className="bg-white p-4 rounded-xl shadow-sm border border-slate-200 h-[420px] flex flex-col">
+            <div className="flex items-center justify-between gap-2 mb-2">
+                <input
+                    type="text"
+                    value={title}
+                    onChange={(e) => updateConfig('title', e.target.value)}
+                    placeholder={`Biểu đồ: ${xAxis || 'Chưa chọn'}${segmentBy ? ' × ' + segmentBy : ''} (nhấn để đặt tên)`}
+                    className="flex-1 text-xs font-bold text-blue-900 placeholder:text-slate-400 placeholder:font-normal bg-transparent border border-transparent hover:border-slate-200 focus:border-blue-400 focus:bg-slate-50 rounded px-2 py-1 outline-none truncate transition-colors"
+                />
+                <div className="flex items-center gap-1.5 shrink-0">
+                    <span className="text-[11px] font-bold text-blue-900 bg-blue-50 px-2 py-0.5 rounded whitespace-nowrap">
+                        Tổng: {processed.grandTotal.toLocaleString('vi-VN')}
+                    </span>
+                    {onSaveChart && (
+                        <button
+                            onClick={() => onSaveChart(config)}
+                            className="p-1 text-slate-400 hover:text-blue-700 hover:bg-blue-50 rounded transition-colors"
+                            title="Lưu mẫu biểu đồ này vào thư viện"
+                        >
+                            <BookmarkPlus size={15} />
+                        </button>
+                    )}
+                    <button onClick={onDelete} className="p-1 text-slate-300 hover:text-red-500 rounded hover:bg-red-50 transition-colors" title="Xóa biểu đồ"><X size={16}/></button>
+                </div>
+            </div>
+            <div className="flex flex-wrap justify-between items-center mb-3 border-b border-slate-100 pb-2 gap-2">
                 <div className="flex gap-2 items-center flex-1 overflow-x-auto">
                     <select className="text-xs border rounded p-1 font-bold text-blue-900" value={type} onChange={e=>updateConfig('type', e.target.value)}><option value="bar">Cột</option><option value="line">Đường</option><option value="pie">Tròn</option><option value="area">Vùng</option></select>
                     <span className="text-xs text-slate-400 whitespace-nowrap">Trục X:</span>
@@ -1340,12 +1869,6 @@ const ChartCard = ({ config, data, onDelete, onUpdate }) => {
                             </button>
                         </>
                     )}
-                </div>
-                <div className="flex items-center gap-2">
-                    <span className="text-[11px] font-bold text-blue-900 bg-blue-50 px-2 py-0.5 rounded whitespace-nowrap">
-                        Tổng: {processed.grandTotal.toLocaleString('vi-VN')}
-                    </span>
-                    <button onClick={onDelete} className="text-slate-300 hover:text-red-500"><X size={16}/></button>
                 </div>
             </div>
             <div className="flex-1 min-h-0 text-xs font-medium">{renderContent()}</div>
@@ -1402,22 +1925,35 @@ const KPIWidget = ({ config, data, onDelete, onUpdate }) => {
 };
 
 // --- SUPER ANALYTICS DASHBOARD ---
-const SuperAnalytics = ({ data, charts, kpis, setCharts, addKPI, removeKPI, onUpdate, columns }) => {
-    if (!data || data.length === 0) return <div className="p-10 text-center text-slate-400">Chưa có dữ liệu. Vui lòng chạy truy vấn.</div>;
-    const cols = (columns || Object.keys(data[0])).filter(c => c !== '_isBlank');
+const SuperAnalytics = ({
+    data,
+    charts,
+    kpis,
+    setCharts,
+    addKPI,
+    removeKPI,
+    onUpdate,
+    columns,
+    savedChartPresets = [],
+    onApplySavedChart,
+    onSaveChartRequest,
+    onOpenLibrary
+}) => {
+    const hasData = Boolean(data && data.length > 0);
+    const cols = useMemo(() => {
+        if (!hasData) return (columns || []).filter(c => c !== '_isBlank');
+        return (columns || Object.keys(data[0] || {})).filter(c => c !== '_isBlank');
+    }, [hasData, columns, data]);
 
     // KPI Modal State
     const [isKPIModalOpen, setIsKPIModalOpen] = useState(false);
-    const [newKPI, setNewKPI] = useState({ title: '', column: cols[0], operation: 'count_match', targetValue: '' });
+    const [newKPI, setNewKPI] = useState({ title: '', column: cols[0] || '', operation: 'count_match', targetValue: '' });
 
-    const handleAddKPI = () => {
-        addKPI(newKPI);
-        setIsKPIModalOpen(false);
-        setNewKPI({ title: '', column: cols[0], operation: 'count_match', targetValue: '' });
-    };
-
-    const addChart = (config) => setCharts(p => [...p, { id: Date.now(), ...config }]);
-    const removeChart = (id) => setCharts(p => p.filter(c => c.id !== id));
+    useEffect(() => {
+        if (cols.length > 0 && !newKPI.column) {
+            setNewKPI(prev => ({ ...prev, column: cols[0] }));
+        }
+    }, [cols, newKPI.column]);
 
     const templates = useMemo(() => {
         const find = k => cols.find(c => c.toLowerCase().includes(k));
@@ -1429,6 +1965,23 @@ const SuperAnalytics = ({ data, charts, kpis, setCharts, addKPI, removeKPI, onUp
             { label: 'Khu vực', x: find('khu vực') },
         ].filter(t => t.x);
     }, [cols]);
+
+    const quickSavedCharts = useMemo(() => {
+        return [...savedChartPresets]
+            .sort((a, b) => (Boolean(b.pinned) - Boolean(a.pinned)))
+            .slice(0, 8);
+    }, [savedChartPresets]);
+
+    if (!hasData) return <div className="p-10 text-center text-slate-400">Chưa có dữ liệu. Vui lòng chạy truy vấn.</div>;
+
+    const handleAddKPI = () => {
+        addKPI(newKPI);
+        setIsKPIModalOpen(false);
+        setNewKPI({ title: '', column: cols[0] || '', operation: 'count_match', targetValue: '' });
+    };
+
+    const addChart = (config) => setCharts(p => [...p, { id: Date.now(), ...config }]);
+    const removeChart = (id) => setCharts(p => p.filter(c => c.id !== id));
 
     return (
         <div className="h-full flex flex-col bg-slate-50 overflow-y-auto">
@@ -1444,7 +1997,7 @@ const SuperAnalytics = ({ data, charts, kpis, setCharts, addKPI, removeKPI, onUp
                 </button>
             </div>
 
-            <div className="px-4 pb-4 border-b border-slate-200">
+            <div className="px-4 pb-4 border-b border-slate-200 space-y-2.5">
                 <div className="flex flex-wrap gap-2 items-center">
                     <span className="text-xs font-bold text-slate-400 uppercase mr-2">Biểu đồ mẫu:</span>
                     {templates.map(t => (
@@ -1452,7 +2005,40 @@ const SuperAnalytics = ({ data, charts, kpis, setCharts, addKPI, removeKPI, onUp
                     ))}
                     <div className="h-6 w-px bg-slate-200 mx-2"></div>
                     <button onClick={() => addChart({ x: cols[0], y: 'count', type: 'bar' })} className="px-3 py-1.5 rounded-full bg-slate-800 text-white text-xs font-medium hover:bg-black transition-colors flex items-center gap-1"><Plus size={12}/> Tùy chỉnh</button>
-                    {charts.length > 0 && <button onClick={() => setCharts([])} className="ml-auto text-red-500 hover:bg-red-50 p-2 rounded-full"><Trash2 size={16}/></button>}
+                    {charts.length > 0 && <button onClick={() => setCharts([])} className="ml-auto text-red-500 hover:bg-red-50 p-2 rounded-full" title="Xóa tất cả biểu đồ"><Trash2 size={16}/></button>}
+                </div>
+
+                <div className="flex flex-wrap gap-2 items-center">
+                    <span className="text-xs font-bold text-emerald-700 uppercase mr-1 flex items-center gap-1">
+                        <Bookmark size={12} /> Mẫu đã lưu:
+                    </span>
+                    {quickSavedCharts.length > 0 ? (
+                        <>
+                            {quickSavedCharts.map((item) => (
+                                <button
+                                    key={item.id}
+                                    onClick={() => onApplySavedChart && onApplySavedChart(item)}
+                                    className="px-3 py-1 rounded-full bg-emerald-50 text-emerald-800 text-xs font-medium hover:bg-emerald-100 border border-emerald-200 transition-colors flex items-center gap-1"
+                                    title={`${item.group || 'Chung'} · ${summarizePreset(item)}`}
+                                >
+                                    {item.pinned && <Pin size={10} className="text-amber-600" />}
+                                    <span>+ {item.name}</span>
+                                </button>
+                            ))}
+                            {onOpenLibrary && (
+                                <button
+                                    onClick={() => onOpenLibrary('chart')}
+                                    className="px-2.5 py-1 rounded-full bg-white text-slate-600 text-xs font-medium hover:bg-slate-100 border border-slate-200"
+                                >
+                                    Thư viện ({savedChartPresets.length})
+                                </button>
+                            )}
+                        </>
+                    ) : (
+                        <span className="text-xs text-slate-400">
+                            Chưa có — bấm biểu tượng <BookmarkPlus size={12} className="inline mx-0.5 text-blue-600" /> ở góc mỗi biểu đồ để lưu mẫu dùng lại
+                        </span>
+                    )}
                 </div>
             </div>
             
@@ -1471,6 +2057,7 @@ const SuperAnalytics = ({ data, charts, kpis, setCharts, addKPI, removeKPI, onUp
                                 data={data} 
                                 onDelete={() => removeChart(chart.id)} 
                                 onUpdate={(newData) => onUpdate(chart.id, newData)}
+                                onSaveChart={onSaveChartRequest}
                             />
                         ))}
                     </div>
