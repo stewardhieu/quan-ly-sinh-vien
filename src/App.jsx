@@ -61,10 +61,10 @@ const ToastNotification = ({ message, isVisible }) => {
                     initial={{ opacity: 0, y: 50, scale: 0.9 }}
                     animate={{ opacity: 1, y: 0, scale: 1 }}
                     exit={{ opacity: 0, y: 20, scale: 0.9 }}
-                    className="fixed bottom-6 left-1/2 transform -translate-x-1/2 bg-slate-800 text-white px-4 py-3 rounded-lg shadow-xl flex items-center gap-3 z-50 whitespace-nowrap"
+                    className="fixed bottom-6 left-1/2 transform -translate-x-1/2 bg-slate-800 text-white px-4 py-3 rounded-lg shadow-xl flex items-center gap-3 z-50 max-w-[92vw] sm:max-w-lg"
                 >
-                    <ClipboardCheck className="text-green-400" size={20} aria-hidden="true" />
-                    <span className="text-sm font-medium">{message}</span>
+                    <ClipboardCheck className="text-green-400 shrink-0" size={20} aria-hidden="true" />
+                    <span className="text-sm font-medium break-words">{message}</span>
                 </motion.div>
             )}
         </AnimatePresence>
@@ -1550,7 +1550,7 @@ const Dashboard = ({ user, config, onLogout, onChangeSource, onRenewUser }) => {
           </>
       )}
 
-      <main className="flex-1 p-3 md:p-6 overflow-hidden flex flex-col gap-4 md:gap-6">
+      <main className="flex-1 p-3 md:p-6 min-w-0 flex flex-col gap-4 md:gap-6">
         {sessionMinutesLeft <= 5 && (
             <div className={`px-4 py-2.5 rounded-xl border flex flex-wrap items-center justify-between gap-2 text-xs ${sessionMinutesLeft <= 0 ? 'bg-red-50 border-red-200 text-red-800' : 'bg-amber-50 border-amber-200 text-amber-800'}`}>
                 <div className="flex items-center gap-2 font-medium">
@@ -1585,7 +1585,7 @@ const Dashboard = ({ user, config, onLogout, onChangeSource, onRenewUser }) => {
 
             <AnimatePresence>
             {isQueryBuilderOpen && (
-                <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1 }} exit={{ height: 0, opacity: 0 }} className="grid grid-cols-1 lg:grid-cols-12 gap-6 overflow-hidden">
+                <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1 }} exit={{ height: 0, opacity: 0 }} className="grid grid-cols-1 lg:grid-cols-12 gap-6 overflow-hidden p-0.5">
                     <div className="lg:col-span-3 border-r border-slate-100 lg:pr-4 flex flex-col gap-2">
                         <label htmlFor="qb-col-search" className="text-sm font-bold text-slate-700 flex items-center gap-2"><List size={16} aria-hidden="true" /> 1. Chọn cột hiển thị</label>
                         <div className="relative">
@@ -1633,16 +1633,18 @@ const Dashboard = ({ user, config, onLogout, onChangeSource, onRenewUser }) => {
                                                     <ChevronDown size={14} className="text-slate-500 shrink-0" aria-hidden="true"/>
                                                 </button>
                                                 <select aria-label="Kiểu lọc" className="border border-slate-300 rounded px-2 py-2 w-full md:w-1/4" value={filter.condition} onChange={(e) => updateFilter(filter.id, 'condition', e.target.value)}><option value="contains">Chứa từ khóa</option><option value="not_contains">Không chứa</option><option value="equals">Bằng tuyệt đối (=)</option><option value="not_equals">Khác (≠)</option><option value="starts">Bắt đầu với</option><option value="is_empty">Trống (rỗng)</option><option value="is_not_empty">Không trống</option><option value="greater">Lớn hơn/bằng (≥)</option><option value="gt">Lớn hơn (&gt;)</option><option value="less">Nhỏ hơn/bằng (≤)</option><option value="lt">Nhỏ hơn (&lt;)</option></select>
-                                                <div className="flex-1 w-full relative flex gap-1">
+                                                <div className="flex-1 w-full flex gap-1 min-w-0">
                                                     {isNoValueCond ? (
                                                         <div className="w-full border border-dashed border-slate-300 bg-slate-100 rounded px-3 py-2 text-xs text-slate-500 italic">
                                                             Không cần nhập giá trị
                                                         </div>
                                                     ) : (
                                                         <>
-                                                            <input type="text" aria-label="Giá trị lọc" className="w-full border border-slate-300 rounded px-3 py-2 pr-8" placeholder="Giá trị..." value={filter.value} onChange={(e) => updateFilter(filter.id, 'value', e.target.value)} />
-                                                            {filter.value && <button type="button" aria-label="Xóa giá trị lọc" onClick={() => updateFilter(filter.id, 'value', '')} className="absolute right-12 top-2.5 text-slate-500 hover:text-red-600"><X size={14}/></button>}
-                                                            {filter.column && !isMissingCol && <button type="button" aria-label="Chọn giá trị từ danh sách cột" onClick={() => openSuggestionModal(filter.id)} className="p-2 border border-slate-300 rounded hover:bg-slate-50 text-blue-600" title="Chọn giá trị có sẵn từ cột"><List size={16}/></button>}
+                                                            <div className="relative flex-1 min-w-0">
+                                                                <input type="text" aria-label="Giá trị lọc" className="w-full border border-slate-300 rounded px-3 py-2 pr-8" placeholder="Giá trị..." value={filter.value} onChange={(e) => updateFilter(filter.id, 'value', e.target.value)} />
+                                                                {filter.value && <button type="button" aria-label="Xóa giá trị lọc" onClick={() => updateFilter(filter.id, 'value', '')} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-red-600"><X size={14}/></button>}
+                                                            </div>
+                                                            {filter.column && !isMissingCol && <button type="button" aria-label="Chọn giá trị từ danh sách cột" onClick={() => openSuggestionModal(filter.id)} className="p-2 border border-slate-300 rounded hover:bg-slate-50 text-blue-600 shrink-0" title="Chọn giá trị có sẵn từ cột"><List size={16}/></button>}
                                                         </>
                                                     )}
                                                 </div>
@@ -1740,12 +1742,18 @@ const Dashboard = ({ user, config, onLogout, onChangeSource, onRenewUser }) => {
             </AnimatePresence>
         </div>
 
-        <div className={isTableFullscreen ? "fixed inset-0 z-40 bg-white flex flex-col overflow-hidden" : "flex-1 min-h-[480px] bg-white rounded-xl shadow-sm border border-slate-200 flex flex-col overflow-hidden"}>
-            <div className="flex flex-wrap gap-2 justify-between items-center px-4 pt-2 border-b border-slate-200 bg-slate-50">
+        <div className={
+            isTableFullscreen
+                ? "fixed inset-0 z-40 bg-white flex flex-col overflow-hidden"
+                : view === 'analytics'
+                    ? "bg-white rounded-xl shadow-sm border border-slate-200 flex flex-col"
+                    : "flex-1 h-[calc(100vh-210px)] min-h-[520px] bg-white rounded-xl shadow-sm border border-slate-200 flex flex-col overflow-hidden"
+        }>
+            <div className="flex flex-wrap gap-2 justify-between items-center px-4 pt-2 border-b border-slate-200 bg-slate-50 rounded-t-xl">
                  <div className="flex gap-2" role="tablist" aria-label="Chế độ xem dữ liệu"><button role="tab" aria-selected={view === 'table'} onClick={() => setView('table')} className={`px-4 py-2 text-sm font-bold rounded-t-lg flex items-center gap-2 ${view === 'table' ? 'bg-white text-blue-900 border-t border-x border-slate-200 -mb-px z-10' : 'text-slate-600 hover:text-blue-900'}`}><TableIcon size={16} aria-hidden="true" /> Kết Quả</button><button role="tab" aria-selected={view === 'analytics'} onClick={() => { setIsTableFullscreen(false); setView('analytics'); }} className={`px-4 py-2 text-sm font-bold rounded-t-lg flex items-center gap-2 ${view === 'analytics' ? 'bg-white text-blue-900 border-t border-x border-slate-200 -mb-px z-10' : 'text-slate-600 hover:text-blue-900'}`}><ChartIcon size={16} aria-hidden="true" /> Phân tích</button></div>
                  
                  {resultState.isExecuted && view === 'table' && (
-                     <div className="flex items-center gap-2 pb-1 overflow-x-auto no-scrollbar">
+                     <div className="flex flex-wrap items-center gap-2 pb-1">
                         <button 
                             onClick={() => setIsMobileSelectMode(!isMobileSelectMode)} 
                             className={`flex items-center gap-1 text-xs md:text-sm font-medium whitespace-nowrap px-2 py-1 rounded transition-colors ${isMobileSelectMode ? 'bg-green-100 text-green-700 border border-green-300' : 'text-slate-600 hover:text-blue-900 bg-slate-100'}`}
@@ -1802,7 +1810,7 @@ const Dashboard = ({ user, config, onLogout, onChangeSource, onRenewUser }) => {
                     </button>
                 </div>
             )}
-            <div className="flex-1 overflow-hidden relative flex flex-col">
+            <div className={view === 'analytics' ? "relative flex flex-col" : "flex-1 min-h-0 overflow-hidden relative flex flex-col"}>
                 {!resultState.isExecuted ? (
                     loading ? (
                         <LoadingTableSkeleton />

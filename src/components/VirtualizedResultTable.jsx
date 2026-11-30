@@ -240,17 +240,21 @@ export const VirtualizedResultTable = ({
                                 <td className="px-2 border border-slate-300 text-center text-xs text-slate-600 bg-slate-50 sticky left-0 z-10 tabular-nums">
                                     {row._isBlank ? 'Không có' : (itemsPerPage === 'all' ? rIdx : (currentPage - 1) * itemsPerPage + rIdx) + 1}
                                 </td>
-                                {visibleCols.map((col, cIdx) => (
-                                    <td
-                                        key={`${rIdx}-${col}`}
-                                        onClick={() => onCellClick(rIdx, cIdx)}
-                                        onMouseDown={(e) => onCellMouseDown(e, rIdx, cIdx)}
-                                        onMouseEnter={() => onCellMouseEnter(rIdx, cIdx)}
-                                        className={`px-2 border border-slate-300 whitespace-nowrap overflow-hidden text-ellipsis cursor-cell tabular-nums ${isCellSelected(rIdx, cIdx) ? 'bg-blue-600 text-white' : ''}`}
-                                    >
-                                        {formatValue(row[col])}
-                                    </td>
-                                ))}
+                                {visibleCols.map((col, cIdx) => {
+                                    const cellText = formatValue(row[col]);
+                                    return (
+                                        <td
+                                            key={`${rIdx}-${col}`}
+                                            title={cellText || undefined}
+                                            onClick={() => onCellClick(rIdx, cIdx)}
+                                            onMouseDown={(e) => onCellMouseDown(e, rIdx, cIdx)}
+                                            onMouseEnter={() => onCellMouseEnter(rIdx, cIdx)}
+                                            className={`px-2 border border-slate-300 whitespace-nowrap overflow-hidden text-ellipsis cursor-cell tabular-nums ${isCellSelected(rIdx, cIdx) ? 'bg-blue-600 text-white' : ''}`}
+                                        >
+                                            {cellText}
+                                        </td>
+                                    );
+                                })}
                             </tr>
                         );
                     })}

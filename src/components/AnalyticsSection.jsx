@@ -171,9 +171,9 @@ const CustomChartTooltip = ({ active, payload, label, grandTotal }) => {
 };
 
 const CHART_HEIGHT_CLASSES = {
-    compact: 'h-[340px]',
-    normal: 'h-[435px]',
-    tall: 'h-[540px]'
+    compact: 'h-[270px]',
+    normal: 'h-[350px]',
+    tall: 'h-[460px]'
 };
 
 const ChartCard = ({
@@ -491,14 +491,15 @@ const ChartCard = ({
         if (type === 'pie') {
             return (
                 <ResponsiveContainer width="100%" height="100%">
-                    <PieChart>
+                    <PieChart margin={{ top: 8, right: 16, left: 16, bottom: 8 }}>
                         <Pie
                             data={processed.data}
                             dataKey="_total"
                             nameKey="name"
                             cx="50%"
                             cy="50%"
-                            outerRadius={isFullscreenModal ? 150 : 80}
+                            outerRadius={isFullscreenModal ? '68%' : '58%'}
+                            labelLine={{ strokeWidth: 1 }}
                             label={({ value, percent }) => percent >= 0.03 ? `${Number(value).toLocaleString('vi-VN')} (${(percent * 100).toFixed(1)}%)` : ''}
                         >
                             {processed.data.map((e, i) => <Cell key={i} fill={COLORS[i % COLORS.length]} />)}
@@ -511,20 +512,22 @@ const ChartCard = ({
         }
 
         if (type === 'bar_horizontal') {
-            return (
-                <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={processed.data} layout="vertical" margin={{ top: 8, right: 44, left: 6, bottom: 5 }}>
+            const needsInnerScroll = !isFullscreenModal && processed.data.length > 10;
+            const innerHeight = Math.max(280, processed.data.length * 32 + 64);
+            const chartEl = (
+                <ResponsiveContainer width="100%" height={needsInnerScroll ? innerHeight : '100%'}>
+                    <BarChart data={processed.data} layout="vertical" margin={{ top: 10, right: 58, left: 8, bottom: 8 }}>
                         <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                        <XAxis type="number" />
+                        <XAxis type="number" tick={{ fontSize: 11 }} />
                         <YAxis
                             type="category"
                             dataKey="name"
-                            width={130}
-                            tick={{ fontSize: 10 }}
+                            width={140}
+                            tick={{ fontSize: 11 }}
                             interval={0}
                             tickFormatter={(val) => {
                                 const s = String(val || '');
-                                return s.length > 20 ? `${s.slice(0, 19)}…` : s;
+                                return s.length > 22 ? `${s.slice(0, 21)}…` : s;
                             }}
                         />
                         <RechartsTooltip content={<CustomChartTooltip grandTotal={processed.grandTotal} />} />
@@ -559,17 +562,23 @@ const ChartCard = ({
                     </BarChart>
                 </ResponsiveContainer>
             );
+            return needsInnerScroll ? (
+                <div className="h-full overflow-y-auto pr-1">{chartEl}</div>
+            ) : chartEl;
         }
+
+        const xAxisInterval = processed.data.length > 14 ? 'preserveStartEnd' : 0;
 
         return (
             <ResponsiveContainer width="100%" height="100%">
-                <Cmp data={processed.data} margin={{ top: 26, right: 10, left: 0, bottom: 0 }}>
+                <Cmp data={processed.data} margin={{ top: 28, right: 18, left: 6, bottom: 8 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
                     <XAxis
                         dataKey="name"
-                        height={68}
-                        tick={{ fontSize: 10 }}
-                        interval={0}
+                        height={76}
+                        tick={{ fontSize: 11 }}
+                        interval={xAxisInterval}
+                        minTickGap={4}
                         angle={-30}
                         textAnchor="end"
                         tickFormatter={(val) => {
@@ -577,7 +586,7 @@ const ChartCard = ({
                             return s.length > 18 ? `${s.slice(0, 17)}…` : s;
                         }}
                     />
-                    <YAxis />
+                    <YAxis width={54} tick={{ fontSize: 11 }} />
                     <RechartsTooltip content={<CustomChartTooltip grandTotal={processed.grandTotal} />} />
                     <Legend
                         wrapperStyle={{ maxHeight: 72, overflowY: 'auto', fontSize: 11, paddingTop: 4 }}
@@ -613,8 +622,8 @@ const ChartCard = ({
         );
     };
 
-    const heightClass = isFullscreenModal
-        ? 'h-full'
+    const canvasHeightClass = isFullscreenModal
+        ? 'flex-1 min-h-[300px]'
         : (CHART_HEIGHT_CLASSES[heightPreset] || CHART_HEIGHT_CLASSES.normal);
     const spanClass = isFullscreenModal ? '' : getChartSpanClass(cardSpan, gridColumns);
 
@@ -629,10 +638,10 @@ const ChartCard = ({
                 setIsDragArmed(false);
                 if (onDragEnd) onDragEnd();
             }}
-            className={`${spanClass} bg-white p-4 rounded-xl shadow-sm border border-slate-200 ${heightClass} flex flex-col transition-all ${isDragging ? 'opacity-40 scale-[0.98]' : ''} ${isDragOver ? 'ring-2 ring-blue-500 border-dashed bg-blue-50/20' : ''}`}
+            className={`${spanClass} bg-white p-4 rounded-xl shadow-sm border border-slate-200 ${isFullscreenModal ? 'h-full' : ''} flex flex-col transition-all ${isDragging ? 'opacity-40 scale-[0.98]' : ''} ${isDragOver ? 'ring-2 ring-blue-500 border-dashed bg-blue-50/20' : ''}`}
         >
-            <div className="flex items-center justify-between gap-2 mb-2">
-                <div className="flex items-center gap-1 flex-1 min-w-0">
+            <div className="flex flex-wrap items-center justify-between gap-1.5 mb-2">
+                <div className="flex items-center gap-1 flex-1 min-w-[150px]">
                     {!isFullscreenModal && onDragStart && (
                         <span
                             role="button"
@@ -758,7 +767,7 @@ const ChartCard = ({
             </div>
 
             <div className="flex flex-wrap justify-between items-center mb-2 border-b border-slate-100 pb-2 gap-1.5">
-                <div className="flex gap-1.5 items-center flex-1 overflow-x-auto no-scrollbar">
+                <div className="flex flex-wrap gap-1.5 items-center flex-1">
                     <select aria-label="Loại biểu đồ" className="text-xs border rounded p-1 font-bold text-blue-900" value={type} onChange={(e) => updateConfig('type', e.target.value)}><option value="bar">Cột</option><option value="bar_horizontal">Cột ngang</option><option value="line">Đường</option><option value="pie">Tròn</option><option value="area">Vùng</option></select>
                     <span className="text-xs text-slate-500 whitespace-nowrap">Trục X:</span>
                     <select aria-label="Chọn cột trục X" className="text-xs border rounded p-1 max-w-[110px]" value={xAxis} onChange={(e) => updateConfig('x', e.target.value)}>{columns.map((c) => <option key={c} value={c}>{c}</option>)}</select>
@@ -837,7 +846,7 @@ const ChartCard = ({
             )}
 
             <div
-                className="flex-1 min-h-0 text-xs font-medium"
+                className={`${canvasHeightClass} w-full text-xs font-medium`}
                 onDoubleClick={() => {
                     if (!isFullscreenModal && onFullscreen) onFullscreen(config.id);
                 }}
@@ -1084,22 +1093,22 @@ export const KPI_OPERATOR_LABELS = {
 
 const KPI_DENSITY_STYLES = {
     compact: {
-        card: 'p-2.5',
+        card: 'p-3',
         title: 'text-[11px]',
-        value: 'text-lg mt-0.5',
-        sub: 'text-[10px] mt-1'
+        value: 'text-lg mt-1',
+        sub: 'text-[11px] mt-1.5'
     },
     normal: {
         card: 'p-4',
         title: 'text-xs',
-        value: 'text-2xl mt-1',
-        sub: 'text-[10px] mt-1.5'
+        value: 'text-2xl mt-1.5',
+        sub: 'text-[11px] mt-2'
     },
     large: {
         card: 'p-5',
         title: 'text-sm',
-        value: 'text-3xl mt-1.5',
-        sub: 'text-xs mt-2'
+        value: 'text-3xl mt-2',
+        sub: 'text-xs mt-2.5'
     }
 };
 
@@ -1158,99 +1167,109 @@ const KPIWidget = ({
             onDrop={onDrop}
             onDragEnd={onDragEnd}
             style={customStyles ? customStyles.cardStyle : undefined}
-            className={`${spanCls} relative group ${densityCls.card} rounded-xl border flex flex-col min-w-0 transition-all shadow-sm hover:shadow cursor-grab active:cursor-grabbing select-none ${isCustomColor ? '' : theme.card} ${isDragging ? 'opacity-40 scale-95' : ''} ${isDragOver ? 'ring-2 ring-blue-500 border-dashed scale-[1.02]' : ''}`}
+            className={`${spanCls} relative group ${densityCls.card} rounded-xl border flex flex-col justify-between min-w-0 transition-all shadow-sm hover:shadow cursor-grab active:cursor-grabbing select-none ${isCustomColor ? '' : theme.card} ${isDragging ? 'opacity-40 scale-95' : ''} ${isDragOver ? 'ring-2 ring-blue-500 border-dashed scale-[1.02]' : ''}`}
             title={`${summaryText} (Kéo thả để sắp xếp lại vị trí hoặc chuyển ngăn)`}
         >
-            <div className="flex justify-between items-start gap-1">
-                <div className="flex items-center gap-1 min-w-0 flex-1">
-                    <GripVertical size={13} className="text-slate-500 opacity-50 group-hover:opacity-100 shrink-0 -ml-1" aria-hidden="true" />
-                    <span
-                        style={customStyles ? customStyles.titleStyle : undefined}
-                        className={`${densityCls.title} font-bold uppercase tracking-wider truncate ${isCustomColor ? '' : theme.title}`}
-                    >
-                        {config.title || 'Chỉ số'}
-                    </span>
-                </div>
-                <div className="flex items-center gap-0.5 opacity-100 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 transition-opacity shrink-0">
-                    {onInspect && (
-                        <button
-                            onClick={(e) => { e.stopPropagation(); onInspect(); }}
-                            aria-label={`Xem danh sách ${config.title || 'KPI'}`}
-                            className="min-w-[24px] min-h-[24px] flex items-center justify-center text-slate-500 hover:text-emerald-700 rounded hover:bg-white/80"
-                            title="Xem danh sách sinh viên thuộc KPI này"
-                        >
-                            <TableIcon size={12} aria-hidden="true" />
-                        </button>
-                    )}
-                    {onDuplicate && (
-                        <button
-                            onClick={(e) => { e.stopPropagation(); onDuplicate(); }}
-                            aria-label={`Nhân bản ${config.title || 'KPI'}`}
-                            className="min-w-[24px] min-h-[24px] flex items-center justify-center text-slate-500 hover:text-indigo-700 rounded hover:bg-white/80"
-                            title="Nhân bản KPI này để sửa nhanh"
-                        >
-                            <CopyPlus size={12} aria-hidden="true" />
-                        </button>
-                    )}
-                    {onEdit && (
-                        <button
-                            onClick={(e) => { e.stopPropagation(); onEdit(); }}
-                            aria-label={`Chỉnh sửa ${config.title || 'KPI'}`}
-                            className="min-w-[24px] min-h-[24px] flex items-center justify-center text-slate-500 hover:text-blue-700 rounded hover:bg-white/80"
-                            title="Chỉnh sửa KPI"
-                        >
-                            <Pencil size={12} aria-hidden="true" />
-                        </button>
-                    )}
+            {/* Floating desktop top-right actions (0px layout footprint until hovered/focused) */}
+            <div className="hidden md:flex items-center gap-0.5 absolute top-1.5 right-1.5 z-10 bg-white/95 backdrop-blur-sm border border-slate-200/90 shadow-sm rounded-lg px-1 py-0.5 opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto transition-opacity">
+                {onInspect && (
                     <button
-                        onClick={(e) => { e.stopPropagation(); onDelete(); }}
-                        aria-label={`Xóa ${config.title || 'KPI'}`}
-                        className="min-w-[24px] min-h-[24px] flex items-center justify-center text-slate-500 hover:text-red-600 rounded hover:bg-white/80"
-                        title="Xóa KPI"
+                        onClick={(e) => { e.stopPropagation(); onInspect(); }}
+                        aria-label={`Xem danh sách ${config.title || 'KPI'}`}
+                        className="min-w-[24px] min-h-[24px] flex items-center justify-center text-slate-600 hover:text-emerald-700 rounded hover:bg-emerald-50"
+                        title="Xem danh sách sinh viên thuộc KPI này"
                     >
-                        <X size={13} aria-hidden="true" />
+                        <TableIcon size={12} aria-hidden="true" />
                     </button>
-                </div>
+                )}
+                {onDuplicate && (
+                    <button
+                        onClick={(e) => { e.stopPropagation(); onDuplicate(); }}
+                        aria-label={`Nhân bản ${config.title || 'KPI'}`}
+                        className="min-w-[24px] min-h-[24px] flex items-center justify-center text-slate-600 hover:text-indigo-700 rounded hover:bg-indigo-50"
+                        title="Nhân bản KPI này để sửa nhanh"
+                    >
+                        <CopyPlus size={12} aria-hidden="true" />
+                    </button>
+                )}
+                {onEdit && (
+                    <button
+                        onClick={(e) => { e.stopPropagation(); onEdit(); }}
+                        aria-label={`Chỉnh sửa ${config.title || 'KPI'}`}
+                        className="min-w-[24px] min-h-[24px] flex items-center justify-center text-slate-600 hover:text-blue-700 rounded hover:bg-blue-50"
+                        title="Chỉnh sửa KPI"
+                    >
+                        <Pencil size={12} aria-hidden="true" />
+                    </button>
+                )}
+                <button
+                    onClick={(e) => { e.stopPropagation(); onDelete(); }}
+                    aria-label={`Xóa ${config.title || 'KPI'}`}
+                    className="min-w-[24px] min-h-[24px] flex items-center justify-center text-slate-600 hover:text-red-600 rounded hover:bg-red-50"
+                    title="Xóa KPI"
+                >
+                    <X size={13} aria-hidden="true" />
+                </button>
             </div>
+
+            {/* Full-width title */}
+            <div className="flex items-start gap-1 min-w-0">
+                <GripVertical size={13} className="text-slate-500 opacity-50 group-hover:opacity-100 shrink-0 -ml-1 mt-0.5" aria-hidden="true" />
+                <span
+                    style={customStyles ? customStyles.titleStyle : undefined}
+                    className={`${densityCls.title} font-bold uppercase tracking-wide line-clamp-2 leading-snug break-words min-w-0 flex-1 ${isCustomColor ? '' : theme.title}`}
+                >
+                    {config.title || 'Chỉ số'}
+                </span>
+            </div>
+
+            {/* Value row */}
             <div
                 style={customStyles ? customStyles.valueStyle : undefined}
-                className={`${densityCls.value} font-bold flex items-baseline gap-1 flex-wrap tabular-nums ${isCustomColor ? '' : theme.value}`}
+                className={`${densityCls.value} font-bold flex items-baseline gap-x-1.5 gap-y-0.5 flex-wrap leading-tight tabular-nums ${isCustomColor ? '' : theme.value}`}
             >
-                <span>{result.value}</span>
-                {result.suffix && (
-                    <span
-                        style={customStyles ? customStyles.subStyle : undefined}
-                        className={`text-sm font-semibold ${isCustomColor ? '' : theme.sub}`}
-                    >
-                        {result.suffix}
-                    </span>
-                )}
+                <span className="inline-flex items-baseline gap-1 whitespace-nowrap">
+                    <span>{result.value}</span>
+                    {result.suffix && (
+                        <span
+                            style={customStyles ? customStyles.subStyle : undefined}
+                            className={`text-sm font-semibold ${isCustomColor ? '' : theme.sub}`}
+                        >
+                            {result.suffix}
+                        </span>
+                    )}
+                </span>
                 {result.extra && (
                     <span
                         style={customStyles ? customStyles.subStyle : undefined}
-                        className={`text-[11px] font-medium ml-1 ${isCustomColor ? '' : theme.sub}`}
+                        className={`text-[11px] font-medium whitespace-nowrap ${isCustomColor ? '' : theme.sub}`}
                     >
                         ({result.extra})
                     </span>
                 )}
             </div>
-            <div className={`flex items-center justify-between gap-2 ${densityCls.sub}`}>
-                <div
-                    style={customStyles ? customStyles.subStyle : undefined}
-                    className={`truncate ${isCustomColor ? '' : theme.sub}`}
-                >
-                    {summaryText}
-                </div>
-                <div className="flex items-center gap-1 shrink-0">
+
+            {/* Full-width condition summary (2-line clamp, readable, never squeezed by invisible buttons) */}
+            <div
+                style={customStyles ? customStyles.subStyle : undefined}
+                className={`${densityCls.sub} line-clamp-2 leading-snug break-words ${isCustomColor ? '' : theme.sub}`}
+                title={summaryText}
+            >
+                {summaryText}
+            </div>
+
+            {/* Floating desktop bottom-right move + inspect pill */}
+            {(onMovePrev || onMoveNext || onInspect) && (
+                <div className="hidden md:flex items-center gap-1 absolute bottom-1.5 right-1.5 z-10 bg-white/95 backdrop-blur-sm border border-slate-200/90 shadow-sm rounded-lg px-1.5 py-0.5 opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto transition-opacity">
                     {(onMovePrev || onMoveNext) && (
-                        <span className="flex items-center opacity-100 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 transition-opacity">
+                        <span className="flex items-center">
                             <button
                                 type="button"
                                 disabled={!onMovePrev}
                                 onClick={(e) => { e.stopPropagation(); if (onMovePrev) onMovePrev(); }}
                                 aria-label="Di chuyển KPI lên trước"
                                 title="Di chuyển lên trước"
-                                className="min-w-[22px] min-h-[22px] flex items-center justify-center rounded text-slate-500 hover:text-blue-800 hover:bg-white/80 disabled:opacity-25"
+                                className="min-w-[22px] min-h-[22px] flex items-center justify-center rounded text-slate-600 hover:text-blue-800 hover:bg-blue-50 disabled:opacity-25"
                             >
                                 <ArrowLeft size={11} aria-hidden="true" />
                             </button>
@@ -1260,7 +1279,7 @@ const KPIWidget = ({
                                 onClick={(e) => { e.stopPropagation(); if (onMoveNext) onMoveNext(); }}
                                 aria-label="Di chuyển KPI ra sau"
                                 title="Di chuyển ra sau"
-                                className="min-w-[22px] min-h-[22px] flex items-center justify-center rounded text-slate-500 hover:text-blue-800 hover:bg-white/80 disabled:opacity-25"
+                                className="min-w-[22px] min-h-[22px] flex items-center justify-center rounded text-slate-600 hover:text-blue-800 hover:bg-blue-50 disabled:opacity-25"
                             >
                                 <ArrowRight size={11} aria-hidden="true" />
                             </button>
@@ -1269,7 +1288,70 @@ const KPIWidget = ({
                     {onInspect && (
                         <button
                             onClick={(e) => { e.stopPropagation(); onInspect(); }}
-                            className="text-[11px] font-bold text-blue-700 hover:underline opacity-90 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 transition-opacity whitespace-nowrap shrink-0"
+                            className="text-[11px] font-bold text-blue-700 hover:underline whitespace-nowrap px-1"
+                        >
+                            Xem DS →
+                        </button>
+                    )}
+                </div>
+            )}
+
+            {/* Touch-friendly mobile footer actions */}
+            <div className="flex md:hidden items-center justify-between gap-1 pt-2 mt-2 border-t border-black/10">
+                <div className="flex items-center gap-0.5">
+                    {onDuplicate && (
+                        <button
+                            onClick={(e) => { e.stopPropagation(); onDuplicate(); }}
+                            aria-label={`Nhân bản ${config.title || 'KPI'}`}
+                            className="min-w-[26px] min-h-[26px] flex items-center justify-center text-slate-600 hover:text-indigo-700 rounded hover:bg-white/80"
+                        >
+                            <CopyPlus size={12} aria-hidden="true" />
+                        </button>
+                    )}
+                    {onEdit && (
+                        <button
+                            onClick={(e) => { e.stopPropagation(); onEdit(); }}
+                            aria-label={`Chỉnh sửa ${config.title || 'KPI'}`}
+                            className="min-w-[26px] min-h-[26px] flex items-center justify-center text-slate-600 hover:text-blue-700 rounded hover:bg-white/80"
+                        >
+                            <Pencil size={12} aria-hidden="true" />
+                        </button>
+                    )}
+                    <button
+                        onClick={(e) => { e.stopPropagation(); onDelete(); }}
+                        aria-label={`Xóa ${config.title || 'KPI'}`}
+                        className="min-w-[26px] min-h-[26px] flex items-center justify-center text-slate-600 hover:text-red-600 rounded hover:bg-white/80"
+                    >
+                        <X size={13} aria-hidden="true" />
+                    </button>
+                </div>
+                <div className="flex items-center gap-1">
+                    {(onMovePrev || onMoveNext) && (
+                        <>
+                            <button
+                                type="button"
+                                disabled={!onMovePrev}
+                                onClick={(e) => { e.stopPropagation(); if (onMovePrev) onMovePrev(); }}
+                                aria-label="Di chuyển KPI lên trước"
+                                className="min-w-[24px] min-h-[24px] flex items-center justify-center rounded text-slate-600 disabled:opacity-25"
+                            >
+                                <ArrowLeft size={12} aria-hidden="true" />
+                            </button>
+                            <button
+                                type="button"
+                                disabled={!onMoveNext}
+                                onClick={(e) => { e.stopPropagation(); if (onMoveNext) onMoveNext(); }}
+                                aria-label="Di chuyển KPI ra sau"
+                                className="min-w-[24px] min-h-[24px] flex items-center justify-center rounded text-slate-600 disabled:opacity-25"
+                            >
+                                <ArrowRight size={12} aria-hidden="true" />
+                            </button>
+                        </>
+                    )}
+                    {onInspect && (
+                        <button
+                            onClick={(e) => { e.stopPropagation(); onInspect(); }}
+                            className="text-[11px] font-bold text-blue-700 hover:underline whitespace-nowrap"
                         >
                             Xem DS →
                         </button>
@@ -1642,7 +1724,7 @@ export const SuperAnalytics = ({
     const chartGridCls = CHART_LAYOUT_GRID_COLS[normalizedChartLayout.columns] || CHART_LAYOUT_GRID_COLS[2];
 
     return (
-        <div className="h-full flex flex-col bg-slate-50 overflow-y-auto">
+        <div className="flex flex-col bg-slate-50 rounded-b-xl">
             {/* KPI LAYOUT DESIGNER TOOLBAR */}
             <div className="p-4 pb-3 space-y-3 border-b border-slate-200 bg-slate-50/70">
                 <div className="bg-white border border-slate-200 rounded-xl px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 shadow-sm">
