@@ -6,6 +6,7 @@ import {
     Filter, BarChart3, LayoutTemplate, AlertCircle, Save
 } from 'lucide-react';
 import { DEFAULT_PRESET_GROUPS, formatDateTimeVN } from '../presetStorage';
+import { useDialogFocus } from './DialogShell';
 
 const KIND_META = {
     view: {
@@ -30,6 +31,7 @@ const KIND_META = {
 
 const CHART_TYPE_LABELS = {
     bar: 'Cột',
+    bar_horizontal: 'Cột ngang',
     line: 'Đường',
     pie: 'Tròn',
     area: 'Vùng'
@@ -84,6 +86,7 @@ export const SavePresetModal = ({
     const [updatePayloadOnEdit, setUpdatePayloadOnEdit] = useState(false);
     const [error, setError] = useState('');
     const inputRef = useRef(null);
+    const dialogRef = useDialogFocus({ isOpen, onClose, initialFocusRef: inputRef });
 
     const isEditingMetadata = initialData?.mode === 'edit';
     const isChartLocked = initialData?.lockKind === 'chart' || initialData?.kind === 'chart';
@@ -132,17 +135,10 @@ export const SavePresetModal = ({
             setPinned(Boolean(initialData?.pinned));
         }
 
-        setTimeout(() => inputRef.current?.focus(), 80);
+        if (isOpen) {
+            setError('');
+        }
     }, [isOpen, initialData, existingPresets, defaultTargetId]);
-
-    useEffect(() => {
-        if (!isOpen) return;
-        const onKey = (e) => {
-            if (e.key === 'Escape') onClose();
-        };
-        window.addEventListener('keydown', onKey);
-        return () => window.removeEventListener('keydown', onKey);
-    }, [isOpen, onClose]);
 
     const handleSwitchAction = (nextAction) => {
         setSaveAction(nextAction);
@@ -226,21 +222,26 @@ export const SavePresetModal = ({
 
     return (
         <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={modalTitle}
             className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm"
             onClick={onClose}
         >
             <motion.div
+                ref={dialogRef}
+                tabIndex={-1}
                 initial={{ opacity: 0, scale: 0.95 }}
                 animate={{ opacity: 1, scale: 1 }}
                 exit={{ opacity: 0, scale: 0.95 }}
-                className="bg-white w-full max-w-md rounded-xl shadow-2xl border border-slate-200 overflow-hidden max-h-[92vh] flex flex-col"
+                className="bg-white w-full max-w-md rounded-xl shadow-2xl border border-slate-200 overflow-hidden max-h-[92vh] flex flex-col outline-none"
                 onClick={(e) => e.stopPropagation()}
             >
                 <div className="px-5 py-4 border-b border-slate-100 flex justify-between items-center bg-slate-50">
                     <h3 className="font-bold text-blue-900 flex items-center gap-2 text-base">
-                        <BookmarkPlus size={18} /> {modalTitle}
+                        <BookmarkPlus size={18} aria-hidden="true" /> {modalTitle}
                     </h3>
-                    <button onClick={onClose} className="p-1 hover:bg-slate-200 rounded-full text-slate-500">
+                    <button onClick={onClose} aria-label="Đóng hộp thoại" className="p-1.5 hover:bg-slate-200 rounded-full text-slate-600">
                         <X size={18} />
                     </button>
                 </div>
@@ -476,20 +477,18 @@ export const SavedLibraryModal = ({
     const [confirmDeleteId, setConfirmDeleteId] = useState(null);
     const [confirmOverwriteId, setConfirmOverwriteId] = useState(null);
     const searchRef = useRef(null);
+    const dialogRef = useDialogFocus({ isOpen, onClose, initialFocusRef: searchRef });
 
     useEffect(() => {
         if (!isOpen) return;
         setKindFilter(initialKindFilter || 'all');
         setConfirmDeleteId(null);
         setConfirmOverwriteId(null);
-        setTimeout(() => searchRef.current?.focus(), 80);
-
-        const onKey = (e) => {
-            if (e.key === 'Escape') onClose();
-        };
-        window.addEventListener('keydown', onKey);
-        return () => window.removeEventListener('keydown', onKey);
-    }, [isOpen, initialKindFilter, onClose]);
+        if (!isOpen) return;
+        setKindFilter(initialKindFilter || 'all');
+        setConfirmDeleteId(null);
+        setConfirmOverwriteId(null);
+    }, [isOpen, initialKindFilter]);
 
     const countsByKind = useMemo(() => {
         const counts = { all: presets.length, view: 0, chart: 0, filter: 0 };
@@ -543,14 +542,19 @@ export const SavedLibraryModal = ({
 
     return (
         <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Thư viện View và Mẫu Biểu đồ"
             className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 md:p-6 backdrop-blur-sm"
             onClick={onClose}
         >
             <motion.div
+                ref={dialogRef}
+                tabIndex={-1}
                 initial={{ opacity: 0, scale: 0.96 }}
                 animate={{ opacity: 1, scale: 1 }}
                 exit={{ opacity: 0, scale: 0.96 }}
-                className="bg-white w-full max-w-4xl rounded-2xl shadow-2xl border border-slate-200 flex flex-col max-h-[88vh] overflow-hidden"
+                className="bg-white w-full max-w-4xl rounded-2xl shadow-2xl border border-slate-200 flex flex-col max-h-[88vh] overflow-hidden outline-none"
                 onClick={(e) => e.stopPropagation()}
             >
                 {/* Header */}
@@ -607,7 +611,8 @@ export const SavedLibraryModal = ({
                         <button
                             type="button"
                             onClick={onClose}
-                            className="p-1.5 hover:bg-slate-200 rounded-full text-slate-500"
+                            aria-label="Đóng thư viện mẫu"
+                            className="p-1.5 hover:bg-slate-200 rounded-full text-slate-600"
                         >
                             <X size={18} />
                         </button>
@@ -640,10 +645,11 @@ export const SavedLibraryModal = ({
 
                         <div className="flex items-center gap-2 w-full sm:w-auto">
                             <div className="relative flex-1 sm:w-56">
-                                <Search size={14} className="absolute left-2.5 top-2 text-slate-400" />
+                                <Search size={14} className="absolute left-2.5 top-2 text-slate-500" aria-hidden="true" />
                                 <input
                                     ref={searchRef}
                                     type="text"
+                                    aria-label="Tìm tên, nhóm, ghi chú"
                                     value={searchTerm}
                                     onChange={(e) => setSearchTerm(e.target.value)}
                                     placeholder="Tìm tên, nhóm, ghi chú..."
@@ -652,14 +658,16 @@ export const SavedLibraryModal = ({
                                 {searchTerm && (
                                     <button
                                         type="button"
+                                        aria-label="Xóa từ khóa tìm kiếm"
                                         onClick={() => setSearchTerm('')}
-                                        className="absolute right-2 top-2 text-slate-400 hover:text-red-500"
+                                        className="absolute right-2 top-2 text-slate-500 hover:text-red-600"
                                     >
                                         <X size={13} />
                                     </button>
                                 )}
                             </div>
                             <select
+                                aria-label="Sắp xếp thư viện mẫu"
                                 value={sortOrder}
                                 onChange={(e) => setSortOrder(e.target.value)}
                                 className="border border-slate-300 rounded-lg px-2 py-1.5 text-xs text-slate-700 bg-white"
@@ -673,8 +681,8 @@ export const SavedLibraryModal = ({
 
                     {groupStats.length > 0 && (
                         <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                            <span className="text-[11px] font-bold text-slate-400 uppercase flex items-center gap-1 mr-1">
-                                <Layers size={12} /> Nhóm:
+                            <span className="text-[11px] font-bold text-slate-500 uppercase flex items-center gap-1 mr-1">
+                                <Layers size={12} aria-hidden="true" /> Nhóm:
                             </span>
                             <button
                                 type="button"
@@ -700,8 +708,8 @@ export const SavedLibraryModal = ({
                 {/* Preset List */}
                 <div className="flex-1 overflow-y-auto p-4 md:p-5 bg-slate-50">
                     {filteredPresets.length === 0 ? (
-                        <div className="h-56 flex flex-col items-center justify-center text-slate-400 text-center px-4">
-                            <BookmarkCheck size={40} className="mb-2 opacity-30" />
+                        <div className="h-56 flex flex-col items-center justify-center text-slate-500 text-center px-4">
+                            <BookmarkCheck size={40} className="mb-2 opacity-35" aria-hidden="true" />
                             <p className="text-sm font-semibold text-slate-500">
                                 {presets.length === 0
                                     ? 'Chưa có mẫu nào được lưu'
@@ -746,10 +754,11 @@ export const SavedLibraryModal = ({
                                                 <button
                                                     type="button"
                                                     onClick={() => onTogglePin(item.id)}
-                                                    className={`p-1.5 rounded-lg transition-colors ${item.pinned ? 'text-amber-600 bg-amber-50 hover:bg-amber-100' : 'text-slate-300 hover:text-slate-600 hover:bg-slate-100'}`}
+                                                    aria-label={item.pinned ? `Bỏ ghim ${item.name}` : `Ghim ${item.name}`}
+                                                    className={`p-1.5 rounded-lg transition-colors ${item.pinned ? 'text-amber-700 bg-amber-50 hover:bg-amber-100' : 'text-slate-500 hover:text-slate-700 hover:bg-slate-100'}`}
                                                     title={item.pinned ? 'Bỏ ghim khỏi thanh nhanh' : 'Ghim lên thanh nhanh'}
                                                 >
-                                                    {item.pinned ? <Pin size={14} /> : <PinOff size={14} />}
+                                                    {item.pinned ? <Pin size={14} aria-hidden="true" /> : <PinOff size={14} aria-hidden="true" />}
                                                 </button>
                                             </div>
 
@@ -770,9 +779,9 @@ export const SavedLibraryModal = ({
                                         </div>
 
                                         <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
-                                            <div className="text-[10px] text-slate-400 space-y-0.5">
+                                            <div className="text-[11px] text-slate-500 space-y-0.5">
                                                 <div className="flex items-center gap-1" title={`Tạo lúc: ${formatDateTimeVN(item.createdAt)}`}>
-                                                    <Clock size={10} /> Sửa: {formatDateTimeVN(item.updatedAt || item.createdAt)}
+                                                    <Clock size={10} aria-hidden="true" /> Sửa: {formatDateTimeVN(item.updatedAt || item.createdAt)}
                                                 </div>
                                                 {item.sourceName && (
                                                     <div className="truncate max-w-[160px]" title={`Tạo từ nguồn: ${item.sourceName}`}>
@@ -856,7 +865,8 @@ export const SavedLibraryModal = ({
                                                             setConfirmDeleteId(item.id);
                                                             setConfirmOverwriteId(null);
                                                         }}
-                                                        className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors"
+                                                        aria-label={`Xóa mẫu ${item.name}`}
+                                                        className="p-1.5 text-slate-500 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors"
                                                         title="Xóa mẫu"
                                                     >
                                                         <Trash2 size={14} />

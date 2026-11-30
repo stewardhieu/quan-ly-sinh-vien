@@ -240,7 +240,44 @@ export const syncPresetsWithDrive = async (accessToken, apiKey) => {
     return merged;
 };
 
-export const createViewSignature = ({ queryConfig, bulkFilterMode, sortRules, kpis, charts }) => {
+export const DEFAULT_KPI_LAYOUT = {
+    columns: 6,
+    density: 'normal',
+    sections: ['Tổng quan'],
+    collapsed: {}
+};
+
+export const DEFAULT_CHART_LAYOUT = {
+    columns: 2,
+    height: 'normal',
+    sections: ['Phân tích chung'],
+    collapsed: {}
+};
+
+export const createViewSignature = ({
+    queryConfig,
+    bulkFilterMode,
+    sortRules,
+    kpis,
+    charts,
+    kpiLayout,
+    chartLayout
+}) => {
+    const normKpiLayout = {
+        columns: kpiLayout?.columns || DEFAULT_KPI_LAYOUT.columns,
+        density: kpiLayout?.density || DEFAULT_KPI_LAYOUT.density,
+        sections: Array.isArray(kpiLayout?.sections) && kpiLayout.sections.length > 0
+            ? kpiLayout.sections
+            : DEFAULT_KPI_LAYOUT.sections
+    };
+    const normChartLayout = {
+        columns: chartLayout?.columns || DEFAULT_CHART_LAYOUT.columns,
+        height: chartLayout?.height || DEFAULT_CHART_LAYOUT.height,
+        sections: Array.isArray(chartLayout?.sections) && chartLayout.sections.length > 0
+            ? chartLayout.sections
+            : DEFAULT_CHART_LAYOUT.sections
+    };
+
     return JSON.stringify({
         queryConfig: {
             selectedCols: queryConfig?.selectedCols || [],
@@ -254,6 +291,8 @@ export const createViewSignature = ({ queryConfig, bulkFilterMode, sortRules, kp
         },
         bulkFilterMode: bulkFilterMode || 'exact',
         sortRules: sortRules || [],
+        kpiLayout: normKpiLayout,
+        chartLayout: normChartLayout,
         kpis: (kpis || []).map((k) => ({
             title: k.title || '',
             column: k.column || '',
@@ -261,6 +300,8 @@ export const createViewSignature = ({ queryConfig, bulkFilterMode, sortRules, kp
             targetValue: k.targetValue || '',
             color: k.color || 'blue',
             customColor: k.customColor || '',
+            section: k.section || '',
+            span: k.span || 1,
             conditions: Array.isArray(k.conditions)
                 ? k.conditions.map((c) => ({
                     column: c.column || '',
@@ -277,7 +318,9 @@ export const createViewSignature = ({ queryConfig, bulkFilterMode, sortRules, kp
             segmentBy: c.segmentBy || '',
             sortBy: c.sortBy || 'name_asc',
             limit: c.limit || 20,
-            showTotal: c.showTotal !== false
+            showTotal: c.showTotal !== false,
+            section: c.section || '',
+            span: c.span || 1
         }))
     });
 };
