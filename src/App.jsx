@@ -12,7 +12,7 @@ import {
   Settings, LogOut, FileSpreadsheet, Check, Filter, List, Copy, Play, X, Plus, Trash2, ChevronDown, 
   GripVertical, ChevronUp, History, Database, ArrowLeft, ArrowRight, BarChart3, ArrowUpDown, ArrowUp, ArrowDown,
   CheckCircle2, CheckSquare, Square, Split, ListFilter, RotateCcw, UploadCloud, Cloud, Pencil, Save, AlertCircle, ClipboardCheck, CloudCog, MousePointer2, Calculator,
-  Bookmark, BookmarkPlus, Pin, CopyPlus
+  Bookmark, BookmarkPlus, Pin, PinOff, CopyPlus
 } from 'lucide-react';
 import {
   loadLocalPresets,
@@ -146,7 +146,7 @@ const ColumnSelectorModal = ({ isOpen, onClose, columns, onSelect, title = "Ch�
     );
 };
 
-const MultiValueSelectModal = ({ isOpen, onClose, options, initialValue, onSave, title = "Chọn giá trị" }) => {
+const MultiValueSelectModal = ({ isOpen, onClose, options, initialValue, onSave, title = "Chọn giá trị", zIndexClass = "z-50" }) => {
     const [searchTerm, setSearchTerm] = useState("");
     const [selected, setSelected] = useState(new Set());
     const inputRef = useRef(null);
@@ -163,8 +163,14 @@ const MultiValueSelectModal = ({ isOpen, onClose, options, initialValue, onSave,
     useEffect(() => {
         if (!isOpen) return;
         const handleKeyDown = (e) => {
-            if (e.key === 'Escape') onClose();
-            if (e.key === 'Enter') handleConfirm();
+            if (e.key === 'Escape') {
+                e.stopPropagation();
+                onClose();
+            }
+            if (e.key === 'Enter') {
+                e.stopPropagation();
+                handleConfirm();
+            }
         };
         window.addEventListener('keydown', handleKeyDown);
         return () => window.removeEventListener('keydown', handleKeyDown);
@@ -187,7 +193,7 @@ const MultiValueSelectModal = ({ isOpen, onClose, options, initialValue, onSave,
     if (!isOpen) return null;
 
     return (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm" onClick={onClose}>
+        <div className={`fixed inset-0 ${zIndexClass} flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm`} onClick={onClose}>
             <motion.div initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.95 }} className="bg-white w-full max-w-md rounded-xl shadow-2xl flex flex-col max-h-[85vh]" onClick={e => e.stopPropagation()}>
                 <div className="p-4 border-b border-slate-100 flex justify-between items-center">
                     <h3 className="font-bold text-blue-900">{title}</h3>
@@ -642,6 +648,18 @@ const Dashboard = ({ user, config, onLogout, onChangeSource }) => {
   const [isLibraryOpen, setIsLibraryOpen] = useState(false);
   const [libraryInitialKind, setLibraryInitialKind] = useState('all');
   const [saveModalContext, setSaveModalContext] = useState(null);
+  const [isQuickBarPinned, setIsQuickBarPinned] = useState(() => {
+      const saved = localStorage.getItem('pka_quickbar_pinned');
+      return saved === null ? true : saved === 'true';
+  });
+
+  const toggleQuickBarPin = () => {
+      setIsQuickBarPinned((prev) => {
+          const next = !prev;
+          localStorage.setItem('pka_quickbar_pinned', String(next));
+          return next;
+      });
+  };
 
   useEffect(() => {
       setActiveViewId(localStorage.getItem(`pka_active_view_id_${config.id}`) || null);
@@ -724,6 +742,10 @@ const Dashboard = ({ user, config, onLogout, onChangeSource }) => {
   
   const addKPI = (kpiConfig) => {
       setKpis(prev => [...prev, { id: Date.now(), ...kpiConfig }]);
+  };
+
+  const updateKPI = (id, updatedConfig) => {
+      setKpis(prev => prev.map(k => k.id === id ? { ...k, ...updatedConfig, id } : k));
   };
   
   const removeKPI = (id) => {
@@ -1413,9 +1435,10 @@ const Dashboard = ({ user, config, onLogout, onChangeSource }) => {
     }
   }, [user]);
 
-  return (
-    <div className="min-h-screen bg-slate-100 flex flex-col font-sans text-slate-800">
-      <header className="bg-white border-b border-slate-200 px-4 md:px-6 py-3 flex items-center justify-between sticky top-0 z-30 shadow-sm">
+  const hasQuickBar = pinnedPresets.length > 0 || Boolean(activeView);
+
+  const headerElement = (
+      <header className={`bg-white border-b border-slate-200 px-4 md:px-6 py-3 flex items-center justify-between ${isQuickBarPinned && hasQuickBar ? '' : 'sticky top-0 z-30 shadow-sm'}`}>
         <div className="flex items-center gap-3"><div className="bg-blue-900 text-white p-2 rounded hidden md:block"><LayoutTemplate size={20} /></div><div><h1 className="font-bold text-blue-900 leading-tight text-sm md:text-base">{config.name || 'PKA MANAGEMENT'}</h1><p className="text-xs text-slate-500 hidden md:block">Hệ thống Tra cứu & Phân tích dữ liệu</p></div></div>
         <div className="flex items-center gap-2 md:gap-3">
             
@@ -1467,65 +1490,85 @@ const Dashboard = ({ user, config, onLogout, onChangeSource }) => {
             <div className="flex items-center gap-2">{user.imageUrl && <img src={user.imageUrl} alt="Avatar" className="w-8 h-8 rounded-full" />}<button onClick={onLogout} className="text-slate-400 hover:text-red-500 ml-2" title="Đăng xuất"><LogOut size={18} /></button></div>
         </div>
       </header>
+  );
+
+  const quickBarElement = hasQuickBar ? (
+      <div className={`px-4 md:px-6 py-2 flex flex-wrap items-center justify-between gap-2 ${isQuickBarPinned ? 'bg-slate-50/95 backdrop-blur-sm border-b border-slate-200' : 'bg-white border-b border-slate-200'}`}>
+          <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                  onClick={toggleQuickBarPin}
+                  className={`p-1 rounded border text-[11px] flex items-center gap-1 transition-colors mr-1 ${isQuickBarPinned ? 'bg-amber-100 text-amber-800 border-amber-300 font-semibold' : 'bg-white text-slate-500 border-slate-200 hover:bg-slate-100'}`}
+                  title={isQuickBarPinned ? 'Đang ghim thanh Truy cập nhanh khi cuộn (bấm để bỏ ghim)' : 'Ghim thanh Truy cập nhanh cố định khi cuộn trang'}
+              >
+                  {isQuickBarPinned ? <Pin size={12} /> : <PinOff size={12} />}
+                  <span className="hidden sm:inline">Truy cập nhanh</span>
+              </button>
+              {pinnedPresets.map((item) => {
+                  const isCur = activeViewId === item.id;
+                  return (
+                      <button
+                          key={item.id}
+                          onClick={() => handleApplyPreset(item)}
+                          className={`px-2.5 py-1 rounded-full text-xs font-medium border transition-colors flex items-center gap-1.5 ${isCur ? 'bg-blue-900 text-white border-blue-900 shadow-sm' : item.kind === 'chart' ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100' : item.kind === 'filter' ? 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100' : 'bg-white text-blue-900 border-blue-200 hover:bg-blue-50'}`}
+                          title={`${item.group || 'Chung'} · ${summarizePreset(item)}`}
+                      >
+                          <span>{item.name}</span>
+                      </button>
+                  );
+              })}
+          </div>
+
+          {activeView && (
+              <div className="flex flex-wrap items-center gap-1.5 bg-white border border-slate-200 rounded-lg px-2.5 py-1 text-xs shadow-sm">
+                  <span className="text-slate-500">Đang mở:</span>
+                  <span className="font-bold text-blue-900 max-w-[180px] truncate">{activeView.name}</span>
+                  {isActiveViewDirty && (
+                      <span className="text-[10px] font-semibold bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded">
+                          Đã chỉnh sửa
+                      </span>
+                  )}
+                  <button
+                      onClick={handleOverwriteActiveView}
+                      className={`px-2 py-0.5 rounded text-[11px] font-bold flex items-center gap-1 transition-colors ${isActiveViewDirty ? 'bg-amber-600 text-white hover:bg-amber-700' : 'bg-blue-900 text-white hover:bg-blue-800'}`}
+                      title="Cập nhật đè cấu hình hiện tại vào View này"
+                  >
+                      <Save size={11} /> Cập nhật
+                  </button>
+                  <button
+                      onClick={() => openSaveCurrentModal('save_as')}
+                      className="px-2 py-0.5 bg-white text-slate-700 border border-slate-300 rounded text-[11px] font-semibold hover:bg-slate-100 flex items-center gap-1"
+                      title="Lưu thành một View mới riêng biệt"
+                  >
+                      <CopyPlus size={11} /> Lưu mới
+                  </button>
+                  <button
+                      onClick={() => updateActiveViewId(null)}
+                      className="text-slate-400 hover:text-red-500 ml-1"
+                      title="Bỏ liên kết View đang mở"
+                  >
+                      <X size={13} />
+                  </button>
+              </div>
+          )}
+      </div>
+  ) : null;
+
+  return (
+    <div className="min-h-screen bg-slate-100 flex flex-col font-sans text-slate-800">
+      {isQuickBarPinned && hasQuickBar ? (
+          <div className="sticky top-0 z-30 shadow-sm bg-white">
+              {headerElement}
+              {quickBarElement}
+          </div>
+      ) : (
+          <>
+              {headerElement}
+              {quickBarElement}
+          </>
+      )}
 
       <main className="flex-1 p-3 md:p-6 overflow-hidden flex flex-col gap-4 md:gap-6">
         {loadError && (<div className="bg-red-50 text-red-700 p-4 rounded-lg border border-red-200 flex items-center justify-between"><span>{loadError}</span><button onClick={() => setLoadError(null)}><X size={18}/></button></div>)}
-
-        {(pinnedPresets.length > 0 || activeView) && (
-            <div className="bg-white rounded-xl shadow-sm border border-slate-200 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-[11px] font-bold text-slate-400 uppercase flex items-center gap-1 mr-1">
-                        <Pin size={12} className="text-amber-500" /> Truy cập nhanh:
-                    </span>
-                    {pinnedPresets.map((item) => {
-                        const isCur = activeViewId === item.id;
-                        return (
-                            <button
-                                key={item.id}
-                                onClick={() => handleApplyPreset(item)}
-                                className={`px-2.5 py-1 rounded-full text-xs font-medium border transition-colors flex items-center gap-1.5 ${isCur ? 'bg-blue-900 text-white border-blue-900' : item.kind === 'chart' ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100' : item.kind === 'filter' ? 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100' : 'bg-blue-50 text-blue-900 border-blue-200 hover:bg-blue-100'}`}
-                                title={`${item.group || 'Chung'} · ${summarizePreset(item)}`}
-                            >
-                                <span>{item.name}</span>
-                            </button>
-                        );
-                    })}
-                </div>
-
-                {activeView && (
-                    <div className="flex flex-wrap items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1 text-xs">
-                        <span className="text-slate-500">Đang mở:</span>
-                        <span className="font-bold text-blue-900 max-w-[180px] truncate">{activeView.name}</span>
-                        {isActiveViewDirty && (
-                            <span className="text-[10px] font-semibold bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded">
-                                Đã chỉnh sửa
-                            </span>
-                        )}
-                        <button
-                            onClick={handleOverwriteActiveView}
-                            className={`px-2 py-0.5 rounded text-[11px] font-bold flex items-center gap-1 transition-colors ${isActiveViewDirty ? 'bg-amber-600 text-white hover:bg-amber-700' : 'bg-blue-900 text-white hover:bg-blue-800'}`}
-                            title="Cập nhật đè cấu hình hiện tại vào View này"
-                        >
-                            <Save size={11} /> Cập nhật
-                        </button>
-                        <button
-                            onClick={() => openSaveCurrentModal('save_as')}
-                            className="px-2 py-0.5 bg-white text-slate-700 border border-slate-300 rounded text-[11px] font-semibold hover:bg-slate-100 flex items-center gap-1"
-                            title="Lưu thành một View mới riêng biệt"
-                        >
-                            <CopyPlus size={11} /> Lưu mới
-                        </button>
-                        <button
-                            onClick={() => updateActiveViewId(null)}
-                            className="text-slate-400 hover:text-red-500 ml-1"
-                            title="Bỏ liên kết View đang mở"
-                        >
-                            <X size={13} />
-                        </button>
-                    </div>
-                )}
-            </div>
-        )}
 
         <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-4 md:p-5 flex flex-col gap-4">
             <div className="flex justify-between items-center border-b border-slate-100 pb-2 cursor-pointer" onClick={() => setIsQueryBuilderOpen(!isQueryBuilderOpen)}>
@@ -1647,6 +1690,7 @@ const Dashboard = ({ user, config, onLogout, onChangeSource }) => {
                             kpis={kpis}
                             setCharts={setCharts}
                             addKPI={addKPI}
+                            updateKPI={updateKPI}
                             removeKPI={removeKPI}
                             onUpdate={updateChart}
                             columns={allColumns}
@@ -1857,10 +1901,22 @@ const ChartCard = ({ config, data, onDelete, onUpdate, onSaveChart }) => {
             <ResponsiveContainer width="100%" height="100%">
                 <Cmp data={processed.data} margin={{ top: 26, right: 10, left: 0, bottom: 0 }}>
                     <CartesianGrid strokeDasharray="3 3" />
-                    <XAxis dataKey="name" height={60} tick={{fontSize: 10}} interval={0} angle={-30} textAnchor="end"/>
+                    <XAxis
+                        dataKey="name"
+                        height={68}
+                        tick={{ fontSize: 10 }}
+                        interval={0}
+                        angle={-30}
+                        textAnchor="end"
+                        tickFormatter={(val) => {
+                            const s = String(val || '');
+                            return s.length > 18 ? `${s.slice(0, 17)}…` : s;
+                        }}
+                    />
                     <YAxis />
                     <RechartsTooltip content={<CustomChartTooltip grandTotal={processed.grandTotal} />} />
                     <Legend
+                        wrapperStyle={{ maxHeight: 72, overflowY: 'auto', fontSize: 11, paddingTop: 4 }}
                         formatter={(value, entry) => {
                             if (!segmentBy) return value;
                             const segTotal = processed.segmentTotals[entry.dataKey];
@@ -1959,49 +2015,247 @@ const ChartCard = ({ config, data, onDelete, onUpdate, onSaveChart }) => {
     );
 };
 
-// --- KPI COMPONENT ---
-const KPIWidget = ({ config, data, onDelete, onUpdate }) => {
+// --- KPI COMPONENT & HELPERS ---
+const KPI_COLOR_THEMES = {
+    blue: {
+        label: 'Xanh dương',
+        card: 'bg-blue-50 border-blue-200',
+        title: 'text-blue-700',
+        value: 'text-blue-900',
+        sub: 'text-blue-500/80',
+        swatch: 'bg-blue-600'
+    },
+    emerald: {
+        label: 'Xanh lá',
+        card: 'bg-emerald-50 border-emerald-200',
+        title: 'text-emerald-700',
+        value: 'text-emerald-800',
+        sub: 'text-emerald-600/80',
+        swatch: 'bg-emerald-600'
+    },
+    red: {
+        label: 'Đỏ cảnh báo',
+        card: 'bg-red-50 border-red-200',
+        title: 'text-red-700',
+        value: 'text-red-700',
+        sub: 'text-red-500/80',
+        swatch: 'bg-red-600'
+    },
+    amber: {
+        label: 'Vàng cam',
+        card: 'bg-amber-50 border-amber-200',
+        title: 'text-amber-700',
+        value: 'text-amber-800',
+        sub: 'text-amber-600/80',
+        swatch: 'bg-amber-500'
+    },
+    purple: {
+        label: 'Tím',
+        card: 'bg-purple-50 border-purple-200',
+        title: 'text-purple-700',
+        value: 'text-purple-900',
+        sub: 'text-purple-600/80',
+        swatch: 'bg-purple-600'
+    },
+    slate: {
+        label: 'Xám trung tính',
+        card: 'bg-slate-100 border-slate-300',
+        title: 'text-slate-600',
+        value: 'text-slate-800',
+        sub: 'text-slate-500',
+        swatch: 'bg-slate-600'
+    }
+};
+
+const getKPIEffectiveConditions = (kpiConfig, fallbackColumn = '') => {
+    if (Array.isArray(kpiConfig?.conditions) && kpiConfig.conditions.length > 0) {
+        return kpiConfig.conditions;
+    }
+    const col = kpiConfig?.column || fallbackColumn;
+    const rawTarget = String(kpiConfig?.targetValue ?? '').trim();
+    if (!rawTarget) {
+        return col ? [{ id: 1, column: col, condition: 'contains', value: '', operator: 'OR' }] : [];
+    }
+
+    const opMatch = rawTarget.match(/^(<=|>=|<|>|=)\s*(-?\d+(?:[.,]\d+)?)$/);
+    if (opMatch) {
+        const opMap = { '<': 'lt', '<=': 'lte', '>': 'gt', '>=': 'gte', '=': 'equals' };
+        return [{
+            id: 1,
+            column: col,
+            condition: opMap[opMatch[1]] || 'lt',
+            value: opMatch[2].replace(',', '.'),
+            operator: 'OR'
+        }];
+    }
+
+    if (!Number.isNaN(parseFloat(rawTarget)) && /^-?\d+(?:[.,]\d+)?$/.test(rawTarget)) {
+        return [{ id: 1, column: col, condition: 'lt', value: rawTarget.replace(',', '.'), operator: 'OR' }];
+    }
+
+    return [{ id: 1, column: col, condition: 'contains', value: rawTarget, operator: 'OR' }];
+};
+
+const matchesKPICondition = (row, cond) => {
+    if (!cond?.column || !String(cond.value ?? '').trim()) return true;
+    const cellRaw = row[cond.column];
+    const cellStr = String(cellRaw ?? '').trim();
+    const cellLower = cellStr.toLowerCase();
+    const cellNum = parseFloat(cellStr.replace(',', '.'));
+    const searchVals = String(cond.value).split(/[,;]+/).map(s => s.trim()).filter(Boolean);
+    if (searchVals.length === 0) return true;
+
+    if (cond.condition === 'not_contains') {
+        return searchVals.every(sv => !checkSmartMatch(cellStr, sv));
+    }
+    if (cond.condition === 'not_equals') {
+        return searchVals.every(sv => cellLower !== sv.toLowerCase());
+    }
+
+    return searchVals.some(sv => {
+        const targetNum = parseFloat(sv.replace(',', '.'));
+        switch (cond.condition) {
+            case 'contains': return checkSmartMatch(cellStr, sv);
+            case 'equals': return cellLower === sv.toLowerCase();
+            case 'starts': return cellLower.startsWith(sv.toLowerCase());
+            case 'lt': return !Number.isNaN(cellNum) && !Number.isNaN(targetNum) && cellNum < targetNum;
+            case 'lte': return !Number.isNaN(cellNum) && !Number.isNaN(targetNum) && cellNum <= targetNum;
+            case 'gt': return !Number.isNaN(cellNum) && !Number.isNaN(targetNum) && cellNum > targetNum;
+            case 'gte': return !Number.isNaN(cellNum) && !Number.isNaN(targetNum) && cellNum >= targetNum;
+            default: return true;
+        }
+    });
+};
+
+const evaluateKPIRows = (validData, kpiConfig) => {
+    const activeConds = getKPIEffectiveConditions(kpiConfig).filter(
+        c => c.column && String(c.value ?? '').trim() !== ''
+    );
+    if (activeConds.length === 0) return validData;
+
+    return validData.filter(row => {
+        let matched = true;
+        activeConds.forEach((cond, idx) => {
+            const isOk = matchesKPICondition(row, cond);
+            if (idx === 0) matched = isOk;
+            else if (cond.operator === 'AND') matched = matched && isOk;
+            else matched = matched || isOk;
+        });
+        return matched;
+    });
+};
+
+const KPI_OPERATOR_LABELS = {
+    contains: 'chứa',
+    not_contains: 'không chứa',
+    equals: '=',
+    not_equals: '≠',
+    starts: 'bắt đầu',
+    lt: '<',
+    lte: '≤',
+    gt: '>',
+    gte: '≥'
+};
+
+const KPIWidget = ({ config, data, onDelete, onEdit }) => {
+    const theme = KPI_COLOR_THEMES[config.color] || KPI_COLOR_THEMES.blue;
+
     const result = useMemo(() => {
-        if (!data || !data.length) return { value: 0, suffix: '' };
-        
+        if (!data || !data.length) return { value: '0', suffix: '', extra: '' };
+
         const validData = data.filter(d => !d._isBlank);
-        const { column, operation, targetValue } = config;
-        const validValues = validData.map(r => r[column]).filter(v => v !== undefined && v !== '');
+        const { column, operation } = config;
+        const matchedRows = evaluateKPIRows(validData, config);
 
-        if (operation === 'avg') {
-            const sum = validValues.reduce((a, b) => a + (parseFloat(b) || 0), 0);
-            return { value: validValues.length ? (sum / validValues.length).toFixed(2) : 0, suffix: '' };
-        }
-        
-        if (operation === 'count_match' || operation === 'percent_match') {
-            const matches = validData.filter(row => {
-                const cellVal = row[column];
-                if (!isNaN(parseFloat(targetValue))) { 
-                     return parseFloat(cellVal) < parseFloat(targetValue); 
-                }
-                return String(cellVal).toLowerCase().includes(String(targetValue).toLowerCase());
-            }).length;
-
-            if (operation === 'percent_match') {
-                return { value: ((matches / validData.length) * 100).toFixed(1), suffix: '%' };
+        if (operation === 'avg' || operation === 'sum') {
+            const nums = matchedRows
+                .map(r => parseFloat(String(r[column] ?? '').replace(',', '.')))
+                .filter(n => !Number.isNaN(n));
+            const sum = nums.reduce((a, b) => a + b, 0);
+            if (operation === 'sum') {
+                return {
+                    value: Number.isInteger(sum) ? sum.toLocaleString('vi-VN') : sum.toLocaleString('vi-VN', { maximumFractionDigits: 2 }),
+                    suffix: '',
+                    extra: `${nums.length.toLocaleString('vi-VN')} dòng`
+                };
             }
-            return { value: matches, suffix: 'SV' };
+            const avg = nums.length ? sum / nums.length : 0;
+            return {
+                value: avg.toLocaleString('vi-VN', { minimumFractionDigits: 0, maximumFractionDigits: 2 }),
+                suffix: '',
+                extra: `${nums.length.toLocaleString('vi-VN')} dòng`
+            };
         }
-        
-        return { value: 0, suffix: '' };
+
+        if (operation === 'percent_match') {
+            const pct = validData.length ? ((matchedRows.length / validData.length) * 100).toFixed(1) : '0.0';
+            return {
+                value: pct.replace('.', ','),
+                suffix: '%',
+                extra: `${matchedRows.length.toLocaleString('vi-VN')} / ${validData.length.toLocaleString('vi-VN')} SV`
+            };
+        }
+
+        return {
+            value: matchedRows.length.toLocaleString('vi-VN'),
+            suffix: 'SV',
+            extra: ''
+        };
     }, [data, config]);
 
+    const summaryText = useMemo(() => {
+        const activeConds = getKPIEffectiveConditions(config).filter(
+            c => c.column && String(c.value ?? '').trim() !== ''
+        );
+        const opPrefix = config.operation === 'avg' ? `TB ${config.column}` : config.operation === 'sum' ? `Tổng ${config.column}` : '';
+        if (activeConds.length === 0) {
+            return opPrefix || (config.column ? `${config.column} (Tất cả)` : 'Toàn bộ dữ liệu');
+        }
+        const condText = activeConds
+            .map((c, idx) => {
+                const joiner = idx > 0 ? (c.operator === 'AND' ? ' VÀ ' : ' HOẶC ') : '';
+                const opSym = KPI_OPERATOR_LABELS[c.condition] || '';
+                return `${joiner}${c.column} ${opSym} "${c.value}"`;
+            })
+            .join('');
+        return opPrefix ? `${opPrefix} · ${condText}` : condText;
+    }, [config]);
+
     return (
-        <div className="relative group p-4 rounded-xl border border-blue-100 bg-blue-50 flex flex-col min-w-[150px]">
-            <div className="flex justify-between items-start">
-                <span className="text-xs font-bold text-slate-500 uppercase tracking-wider truncate max-w-[80%]">{config.title || 'Chỉ số'}</span>
-                <button onClick={onDelete} className="text-slate-300 hover:text-red-500 opacity-0 group-hover:opacity-100 transition-opacity"><X size={14}/></button>
+        <div
+            className={`relative group p-4 rounded-xl border flex flex-col min-w-[160px] transition-all shadow-sm hover:shadow ${theme.card}`}
+            title={summaryText}
+        >
+            <div className="flex justify-between items-start gap-1">
+                <span className={`text-xs font-bold uppercase tracking-wider truncate max-w-[78%] ${theme.title}`}>
+                    {config.title || 'Chỉ số'}
+                </span>
+                <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
+                    {onEdit && (
+                        <button
+                            onClick={onEdit}
+                            className="p-1 text-slate-400 hover:text-blue-700 rounded hover:bg-white/70"
+                            title="Chỉnh sửa KPI"
+                        >
+                            <Pencil size={12} />
+                        </button>
+                    )}
+                    <button
+                        onClick={onDelete}
+                        className="p-1 text-slate-400 hover:text-red-600 rounded hover:bg-white/70"
+                        title="Xóa KPI"
+                    >
+                        <X size={13} />
+                    </button>
+                </div>
             </div>
-            <div className="text-2xl font-bold text-blue-800 mt-1">
-                {result.value} <span className="text-sm font-medium text-slate-400">{result.suffix}</span>
+            <div className={`text-2xl font-bold mt-1 flex items-baseline gap-1 ${theme.value}`}>
+                <span>{result.value}</span>
+                {result.suffix && <span className={`text-sm font-semibold ${theme.sub}`}>{result.suffix}</span>}
+                {result.extra && <span className={`text-[11px] font-medium ml-1 ${theme.sub}`}>({result.extra})</span>}
             </div>
-            <div className="text-[10px] text-slate-400 mt-1 truncate">
-                {config.column} {config.operation === 'avg' ? 'TB' : (config.targetValue ? `(${config.targetValue})` : '')}
+            <div className={`text-[10px] mt-1.5 truncate ${theme.sub}`}>
+                {summaryText}
             </div>
         </div>
     );
@@ -2014,6 +2268,7 @@ const SuperAnalytics = ({
     kpis,
     setCharts,
     addKPI,
+    updateKPI,
     removeKPI,
     onUpdate,
     columns,
@@ -2028,15 +2283,40 @@ const SuperAnalytics = ({
         return (columns || Object.keys(data[0] || {})).filter(c => c !== '_isBlank');
     }, [hasData, columns, data]);
 
+    const createDefaultKPIForm = useCallback((defaultCol) => ({
+        title: '',
+        column: defaultCol || '',
+        operation: 'count_match',
+        color: 'blue',
+        conditions: [{ id: Date.now(), column: defaultCol || '', condition: 'contains', value: '', operator: 'OR' }]
+    }), []);
+
     // KPI Modal State
     const [isKPIModalOpen, setIsKPIModalOpen] = useState(false);
-    const [newKPI, setNewKPI] = useState({ title: '', column: cols[0] || '', operation: 'count_match', targetValue: '' });
+    const [editingKPIId, setEditingKPIId] = useState(null);
+    const [kpiForm, setKpiForm] = useState(() => createDefaultKPIForm(cols[0]));
+    const [kpiSuggestionCondId, setKpiSuggestionCondId] = useState(null);
 
     useEffect(() => {
-        if (cols.length > 0 && !newKPI.column) {
-            setNewKPI(prev => ({ ...prev, column: cols[0] }));
+        if (cols.length > 0 && !kpiForm.column) {
+            setKpiForm(prev => ({
+                ...prev,
+                column: cols[0],
+                conditions: prev.conditions.map(c => c.column ? c : { ...c, column: cols[0] })
+            }));
         }
-    }, [cols, newKPI.column]);
+    }, [cols, kpiForm.column]);
+
+    useEffect(() => {
+        if (!isKPIModalOpen) return;
+        const onKey = (e) => {
+            if (e.key === 'Escape' && !kpiSuggestionCondId) {
+                setIsKPIModalOpen(false);
+            }
+        };
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+    }, [isKPIModalOpen, kpiSuggestionCondId]);
 
     const templates = useMemo(() => {
         const find = k => cols.find(c => c.toLowerCase().includes(k));
@@ -2055,12 +2335,93 @@ const SuperAnalytics = ({
             .slice(0, 8);
     }, [savedChartPresets]);
 
+    const activeKPISuggestionCond = useMemo(
+        () => (kpiForm.conditions || []).find(c => c.id === kpiSuggestionCondId) || null,
+        [kpiForm.conditions, kpiSuggestionCondId]
+    );
+
+    const kpiSuggestionOptions = useMemo(() => {
+        if (!activeKPISuggestionCond?.column || !data?.length) return [];
+        return [...new Set(data.filter(r => !r._isBlank).map(r => r[activeKPISuggestionCond.column]))]
+            .filter(v => v !== undefined && v !== '')
+            .sort((a, b) => String(a).localeCompare(String(b), 'vi', { numeric: true }));
+    }, [activeKPISuggestionCond?.column, data]);
+
     if (!hasData) return <div className="p-10 text-center text-slate-400">Chưa có dữ liệu. Vui lòng chạy truy vấn.</div>;
 
-    const handleAddKPI = () => {
-        addKPI(newKPI);
+    const openCreateKPIModal = () => {
+        setEditingKPIId(null);
+        setKpiForm(createDefaultKPIForm(cols[0] || ''));
+        setIsKPIModalOpen(true);
+    };
+
+    const openEditKPIModal = (kpi) => {
+        const normalizedConds = getKPIEffectiveConditions(kpi, cols[0] || '');
+        setEditingKPIId(kpi.id);
+        setKpiForm({
+            title: kpi.title || '',
+            column: kpi.column || cols[0] || '',
+            operation: kpi.operation || 'count_match',
+            color: kpi.color || 'blue',
+            conditions: normalizedConds.length > 0
+                ? normalizedConds.map((c, idx) => ({ ...c, id: c.id || Date.now() + idx }))
+                : [{ id: Date.now(), column: kpi.column || cols[0] || '', condition: 'contains', value: '', operator: 'OR' }]
+        });
+        setIsKPIModalOpen(true);
+    };
+
+    const addKPICondition = () => {
+        setKpiForm(prev => ({
+            ...prev,
+            conditions: [
+                ...prev.conditions,
+                {
+                    id: Date.now() + Math.floor(Math.random() * 1000),
+                    column: prev.conditions[0]?.column || prev.column || cols[0] || '',
+                    condition: 'contains',
+                    value: '',
+                    operator: 'OR'
+                }
+            ]
+        }));
+    };
+
+    const updateKPICondition = (condId, field, value) => {
+        setKpiForm(prev => ({
+            ...prev,
+            conditions: prev.conditions.map(c => c.id === condId ? { ...c, [field]: value } : c)
+        }));
+    };
+
+    const removeKPICondition = (condId) => {
+        setKpiForm(prev => ({
+            ...prev,
+            conditions: prev.conditions.filter(c => c.id !== condId)
+        }));
+    };
+
+    const handleSaveKPI = (e) => {
+        e.preventDefault();
+        const primaryColumn = (kpiForm.operation === 'avg' || kpiForm.operation === 'sum')
+            ? kpiForm.column
+            : (kpiForm.conditions[0]?.column || kpiForm.column || cols[0] || '');
+
+        const payload = {
+            title: kpiForm.title.trim() || 'Chỉ số',
+            column: primaryColumn,
+            operation: kpiForm.operation,
+            color: kpiForm.color || 'blue',
+            conditions: kpiForm.conditions,
+            targetValue: ''
+        };
+
+        if (editingKPIId && updateKPI) {
+            updateKPI(editingKPIId, payload);
+        } else {
+            addKPI(payload);
+        }
         setIsKPIModalOpen(false);
-        setNewKPI({ title: '', column: cols[0] || '', operation: 'count_match', targetValue: '' });
+        setEditingKPIId(null);
     };
 
     const addChart = (config) => setCharts(p => [...p, { id: Date.now(), ...config }]);
@@ -2072,9 +2433,15 @@ const SuperAnalytics = ({
             {/* KPI SECTION */}
             <div className="p-4 grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-4">
                 {kpis.map(kpi => (
-                    <KPIWidget key={kpi.id} config={kpi} data={data} onDelete={() => removeKPI(kpi.id)} />
+                    <KPIWidget
+                        key={kpi.id}
+                        config={kpi}
+                        data={data}
+                        onEdit={() => openEditKPIModal(kpi)}
+                        onDelete={() => removeKPI(kpi.id)}
+                    />
                 ))}
-                <button onClick={() => setIsKPIModalOpen(true)} className="p-4 rounded-xl border-2 border-dashed border-slate-300 flex flex-col items-center justify-center text-slate-400 hover:border-blue-400 hover:text-blue-500 transition-colors min-h-[100px]">
+                <button onClick={openCreateKPIModal} className="p-4 rounded-xl border-2 border-dashed border-slate-300 flex flex-col items-center justify-center text-slate-400 hover:border-blue-400 hover:text-blue-500 transition-colors min-h-[100px]">
                     <Plus size={24} />
                     <span className="text-xs font-bold mt-1">Thêm KPI</span>
                 </button>
@@ -2150,39 +2517,210 @@ const SuperAnalytics = ({
             {/* KPI MODAL */}
             {isKPIModalOpen && (
                 <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm" onClick={() => setIsKPIModalOpen(false)}>
-                    <div className="bg-white w-full max-w-sm rounded-xl shadow-xl p-6" onClick={e => e.stopPropagation()}>
-                        <h3 className="font-bold text-lg mb-4 text-blue-900">Tạo chỉ số KPI mới</h3>
-                        <div className="space-y-3">
-                            <div>
-                                <label className="text-xs font-bold text-slate-500">Tên chỉ số</label>
-                                <input type="text" className="w-full border rounded p-2 text-sm" placeholder="VD: Tỷ lệ cảnh báo" value={newKPI.title} onChange={e => setNewKPI({...newKPI, title: e.target.value})} />
-                            </div>
-                            <div>
-                                <label className="text-xs font-bold text-slate-500">Cột dữ liệu</label>
-                                <select className="w-full border rounded p-2 text-sm" value={newKPI.column} onChange={e => setNewKPI({...newKPI, column: e.target.value})}>
-                                    {cols.map(c => <option key={c} value={c}>{c}</option>)}
-                                </select>
-                            </div>
-                            <div>
-                                <label className="text-xs font-bold text-slate-500">Phép tính</label>
-                                <select className="w-full border rounded p-2 text-sm" value={newKPI.operation} onChange={e => setNewKPI({...newKPI, operation: e.target.value})}>
-                                    <option value="count_match">Đếm số lượng (thỏa đk)</option>
-                                    <option value="percent_match">Tính tỷ lệ % (thỏa đk)</option>
-                                    <option value="avg">Tính trung bình cộng</option>
-                                </select>
-                            </div>
-                            {newKPI.operation !== 'avg' && (
+                    <div className="bg-white w-full max-w-xl rounded-xl shadow-2xl border border-slate-200 overflow-hidden max-h-[90vh] flex flex-col" onClick={e => e.stopPropagation()}>
+                        <div className="px-5 py-4 border-b border-slate-100 bg-slate-50 flex justify-between items-center">
+                            <h3 className="font-bold text-base text-blue-900">
+                                {editingKPIId ? 'Chỉnh sửa chỉ số KPI' : 'Tạo chỉ số KPI mới'}
+                            </h3>
+                            <button onClick={() => setIsKPIModalOpen(false)} className="p-1 hover:bg-slate-200 rounded-full text-slate-500">
+                                <X size={18} />
+                            </button>
+                        </div>
+
+                        <form onSubmit={handleSaveKPI} className="p-5 space-y-4 overflow-y-auto text-sm">
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                 <div>
-                                    <label className="text-xs font-bold text-slate-500">Giá trị mục tiêu (Để so sánh)</label>
-                                    <input type="text" className="w-full border rounded p-2 text-sm" placeholder="VD: Cảnh báo, hoặc < 2.0" value={newKPI.targetValue} onChange={e => setNewKPI({...newKPI, targetValue: e.target.value})} />
-                                    <p className="text-[10px] text-slate-400 mt-1">Nhập số để so sánh nhỏ hơn (VD: 2.0), hoặc chữ để tìm chứa (VD: Cảnh báo)</p>
+                                    <label className="text-xs font-bold text-slate-600 block mb-1">Tên chỉ số</label>
+                                    <input
+                                        type="text"
+                                        className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 outline-none"
+                                        placeholder="VD: SV thôi học & bảo lưu"
+                                        value={kpiForm.title}
+                                        onChange={e => setKpiForm({ ...kpiForm, title: e.target.value })}
+                                    />
+                                </div>
+                                <div>
+                                    <label className="text-xs font-bold text-slate-600 block mb-1">Phép tính</label>
+                                    <select
+                                        className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white focus:ring-2 focus:ring-blue-500 outline-none"
+                                        value={kpiForm.operation}
+                                        onChange={e => setKpiForm({ ...kpiForm, operation: e.target.value })}
+                                    >
+                                        <option value="count_match">Đếm số lượng (thỏa tiêu chí)</option>
+                                        <option value="percent_match">Tính tỷ lệ % (thỏa tiêu chí)</option>
+                                        <option value="avg">Tính trung bình cộng</option>
+                                        <option value="sum">Tính tổng cộng (Sum)</option>
+                                    </select>
+                                </div>
+                            </div>
+
+                            {(kpiForm.operation === 'avg' || kpiForm.operation === 'sum') && (
+                                <div>
+                                    <label className="text-xs font-bold text-slate-600 block mb-1">
+                                        Cột cần tính {kpiForm.operation === 'avg' ? 'trung bình' : 'tổng'}
+                                    </label>
+                                    <select
+                                        className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white"
+                                        value={kpiForm.column}
+                                        onChange={e => setKpiForm({ ...kpiForm, column: e.target.value })}
+                                    >
+                                        {cols.map(c => <option key={c} value={c}>{c}</option>)}
+                                    </select>
                                 </div>
                             )}
-                            <button onClick={handleAddKPI} className="w-full bg-blue-900 text-white py-2 rounded-lg font-bold mt-2">Thêm KPI</button>
-                        </div>
+
+                            <div>
+                                <label className="text-xs font-bold text-slate-600 block mb-1.5">Màu sắc thẻ KPI</label>
+                                <div className="flex flex-wrap gap-2">
+                                    {Object.entries(KPI_COLOR_THEMES).map(([colorKey, theme]) => {
+                                        const selected = (kpiForm.color || 'blue') === colorKey;
+                                        return (
+                                            <button
+                                                key={colorKey}
+                                                type="button"
+                                                onClick={() => setKpiForm({ ...kpiForm, color: colorKey })}
+                                                className={`px-2.5 py-1.5 rounded-lg border text-xs flex items-center gap-1.5 transition-all ${selected ? `${theme.card} ${theme.title} font-bold ring-2 ring-offset-1 ring-slate-400` : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'}`}
+                                            >
+                                                <span className={`w-3 h-3 rounded-full ${theme.swatch}`} />
+                                                <span>{theme.label}</span>
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+                            </div>
+
+                            <div className="space-y-2 pt-1">
+                                <div className="flex justify-between items-center">
+                                    <div>
+                                        <label className="text-xs font-bold text-slate-600">
+                                            Tiêu chí / Giá trị mục tiêu
+                                        </label>
+                                        <p className="text-[11px] text-slate-400">
+                                            Chọn nhiều giá trị bằng dấu phẩy hoặc bấm nút danh sách <List size={11} className="inline text-blue-600" /> ; thêm nhiều dòng bằng nút &quot;+ Thêm tiêu chí&quot;. Để trống giá trị nếu muốn đếm tất cả.
+                                        </p>
+                                    </div>
+                                    <button
+                                        type="button"
+                                        onClick={addKPICondition}
+                                        className="px-2.5 py-1.5 bg-blue-50 text-blue-800 border border-blue-200 rounded-lg text-xs font-bold hover:bg-blue-100 flex items-center gap-1 shrink-0"
+                                    >
+                                        <Plus size={13} /> Thêm tiêu chí
+                                    </button>
+                                </div>
+
+                                <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+                                    {kpiForm.conditions.length === 0 ? (
+                                        <div className="p-3 text-center text-xs text-slate-400 bg-slate-50 rounded-lg border border-dashed border-slate-200">
+                                            Không có tiêu chí lọc — KPI sẽ tính trên toàn bộ dữ liệu hiện tại.
+                                        </div>
+                                    ) : (
+                                        kpiForm.conditions.map((cond, idx) => (
+                                            <div key={cond.id} className="p-2.5 bg-slate-50 border border-slate-200 rounded-lg flex flex-col sm:flex-row gap-2 items-stretch sm:items-center">
+                                                <div className="w-16 shrink-0">
+                                                    {idx > 0 ? (
+                                                        <select
+                                                            value={cond.operator || 'OR'}
+                                                            onChange={e => updateKPICondition(cond.id, 'operator', e.target.value)}
+                                                            className="w-full border border-slate-300 bg-white rounded px-1.5 py-1.5 text-xs font-bold text-blue-900"
+                                                        >
+                                                            <option value="OR">HOẶC</option>
+                                                            <option value="AND">VÀ</option>
+                                                        </select>
+                                                    ) : (
+                                                        <span className="block text-center text-[11px] font-mono text-slate-400">Nếu</span>
+                                                    )}
+                                                </div>
+
+                                                <select
+                                                    className="sm:w-36 border border-slate-300 rounded px-2 py-1.5 text-xs bg-white"
+                                                    value={cond.column}
+                                                    onChange={e => updateKPICondition(cond.id, 'column', e.target.value)}
+                                                >
+                                                    {cols.map(c => <option key={c} value={c}>{c}</option>)}
+                                                </select>
+
+                                                <select
+                                                    className="sm:w-32 border border-slate-300 rounded px-2 py-1.5 text-xs bg-white"
+                                                    value={cond.condition}
+                                                    onChange={e => updateKPICondition(cond.id, 'condition', e.target.value)}
+                                                >
+                                                    <option value="contains">Chứa</option>
+                                                    <option value="equals">Bằng tuyệt đối</option>
+                                                    <option value="not_contains">Không chứa</option>
+                                                    <option value="not_equals">Khác</option>
+                                                    <option value="starts">Bắt đầu với</option>
+                                                    <option value="lt">Nhỏ hơn (&lt;)</option>
+                                                    <option value="lte">Nhỏ hơn/bằng (≤)</option>
+                                                    <option value="gt">Lớn hơn (&gt;)</option>
+                                                    <option value="gte">Lớn hơn/bằng (≥)</option>
+                                                </select>
+
+                                                <div className="flex-1 flex gap-1 min-w-0">
+                                                    <input
+                                                        type="text"
+                                                        className="flex-1 min-w-0 border border-slate-300 rounded px-2.5 py-1.5 text-xs bg-white focus:ring-2 focus:ring-blue-500 outline-none"
+                                                        placeholder="VD: Buộc thôi học, Bảo lưu"
+                                                        value={cond.value}
+                                                        onChange={e => updateKPICondition(cond.id, 'value', e.target.value)}
+                                                    />
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setKpiSuggestionCondId(cond.id)}
+                                                        className="p-1.5 border border-slate-300 rounded bg-white hover:bg-blue-50 text-blue-700 shrink-0"
+                                                        title="Chọn nhiều giá trị có sẵn từ cột"
+                                                    >
+                                                        <List size={14} />
+                                                    </button>
+                                                </div>
+
+                                                <button
+                                                    type="button"
+                                                    onClick={() => removeKPICondition(cond.id)}
+                                                    className="p-1.5 text-slate-400 hover:text-red-600 self-end sm:self-center shrink-0"
+                                                    title="Xóa tiêu chí này"
+                                                >
+                                                    <Trash2 size={14} />
+                                                </button>
+                                            </div>
+                                        ))
+                                    )}
+                                </div>
+                            </div>
+
+                            <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
+                                <button
+                                    type="button"
+                                    onClick={() => setIsKPIModalOpen(false)}
+                                    className="px-4 py-2 rounded-lg text-xs font-medium text-slate-600 hover:bg-slate-100"
+                                >
+                                    Hủy
+                                </button>
+                                <button
+                                    type="submit"
+                                    className="px-5 py-2 bg-blue-900 text-white rounded-lg text-xs font-bold hover:bg-blue-800 shadow-sm flex items-center gap-1.5"
+                                >
+                                    <Check size={15} /> {editingKPIId ? 'Lưu thay đổi' : 'Thêm KPI'}
+                                </button>
+                            </div>
+                        </form>
                     </div>
                 </div>
             )}
+
+            <MultiValueSelectModal
+                isOpen={!!kpiSuggestionCondId}
+                onClose={() => setKpiSuggestionCondId(null)}
+                options={kpiSuggestionOptions}
+                initialValue={activeKPISuggestionCond?.value || ''}
+                onSave={(valStr) => {
+                    if (kpiSuggestionCondId) {
+                        updateKPICondition(kpiSuggestionCondId, 'value', valStr);
+                        setKpiSuggestionCondId(null);
+                    }
+                }}
+                title={`Chọn giá trị: ${activeKPISuggestionCond?.column || ''}`}
+                zIndexClass="z-[60]"
+            />
         </div>
     );
 };

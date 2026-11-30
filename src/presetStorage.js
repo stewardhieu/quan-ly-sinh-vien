@@ -258,7 +258,16 @@ export const createViewSignature = ({ queryConfig, bulkFilterMode, sortRules, kp
             title: k.title || '',
             column: k.column || '',
             operation: k.operation || 'count_match',
-            targetValue: k.targetValue || ''
+            targetValue: k.targetValue || '',
+            color: k.color || 'blue',
+            conditions: Array.isArray(k.conditions)
+                ? k.conditions.map((c) => ({
+                    column: c.column || '',
+                    condition: c.condition || 'contains',
+                    value: c.value || '',
+                    operator: c.operator || 'OR'
+                }))
+                : null
         })),
         charts: (charts || []).map((c) => ({
             title: c.title || '',
@@ -290,7 +299,10 @@ export const collectMissingColumns = (preset, availableColumns) => {
         (p.queryConfig?.filters || []).forEach((f) => checkCol(f.column));
         (p.sortRules || []).forEach((s) => checkCol(s.column));
         if (preset.kind === 'view') {
-            (p.kpis || []).forEach((k) => checkCol(k.column));
+            (p.kpis || []).forEach((k) => {
+                checkCol(k.column);
+                (k.conditions || []).forEach((c) => checkCol(c.column));
+            });
             (p.charts || []).forEach((c) => {
                 checkCol(c.x);
                 checkCol(c.segmentBy);
