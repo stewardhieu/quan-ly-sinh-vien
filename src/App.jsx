@@ -1179,6 +1179,7 @@ const ChartCard = ({ config, data, onDelete, onUpdate }) => {
     const xAxis = config.x || '';
     const segmentBy = config.segmentBy || '';
     const showTotal = config.showTotal !== false;
+    const sortBy = config.sortBy || 'name_asc';
     
     const columns = Object.keys(data[0] || {}).filter(c => c !== '_isBlank');
 
@@ -1205,13 +1206,28 @@ const ChartCard = ({ config, data, onDelete, onUpdate }) => {
             return acc;
         }, {});
 
+        const compareNaturalName = (a, b) =>
+            String(a.name).localeCompare(String(b.name), 'vi', { numeric: true, sensitivity: 'base' });
+
+        // Nếu có quá 20 nhóm trên trục X thì lấy 20 nhóm có tổng lớn nhất trước, sau đó sắp xếp theo chế độ đã chọn
+        const topGroups = Object.values(grouped)
+            .sort((a, b) => b._total - a._total)
+            .slice(0, 20);
+
+        topGroups.sort((a, b) => {
+            if (sortBy === 'name_asc') return compareNaturalName(a, b);
+            if (sortBy === 'name_desc') return compareNaturalName(b, a);
+            if (sortBy === 'total_asc') return a._total - b._total;
+            return b._total - a._total; // total_desc
+        });
+
         return {
-            data: Object.values(grouped).sort((a,b) => b.count - a.count).slice(0, 20),
+            data: topGroups,
             keys: segments,
             segmentTotals,
             grandTotal: validData.length
         };
-    }, [data, xAxis, segmentBy]);
+    }, [data, xAxis, segmentBy, sortBy]);
 
     const COLORS = ['#003366', '#FF8042', '#00C49F', '#FFBB28', '#FF4444', '#8884d8', '#82ca9d'];
 
@@ -1251,7 +1267,7 @@ const ChartCard = ({ config, data, onDelete, onUpdate }) => {
 
         return (
             <ResponsiveContainer width="100%" height="100%">
-                <Cmp data={processed.data} margin={{ top: 22, right: 10, left: 0, bottom: 0 }}>
+                <Cmp data={processed.data} margin={{ top: 26, right: 10, left: 0, bottom: 0 }}>
                     <CartesianGrid strokeDasharray="3 3" />
                     <XAxis dataKey="name" height={60} tick={{fontSize: 10}} interval={0} angle={-30} textAnchor="end"/>
                     <YAxis />
@@ -1303,6 +1319,17 @@ const ChartCard = ({ config, data, onDelete, onUpdate }) => {
                             <select className="text-xs border rounded p-1 max-w-[100px]" value={segmentBy} onChange={e=>updateConfig('segmentBy', e.target.value)}>
                                 <option value="">(Không)</option>
                                 {columns.map(c=><option key={c} value={c}>{c}</option>)}
+                            </select>
+                            <select
+                                className="text-[11px] border rounded p-1 text-slate-700"
+                                value={sortBy}
+                                onChange={e => updateConfig('sortBy', e.target.value)}
+                                title="Thứ tự sắp xếp trục X"
+                            >
+                                <option value="name_asc">X: Nhỏ → Lớn</option>
+                                <option value="name_desc">X: Lớn → Nhỏ</option>
+                                <option value="total_desc">Tổng: Cao → Thấp</option>
+                                <option value="total_asc">Tổng: Thấp → Cao</option>
                             </select>
                             <button
                                 onClick={() => updateConfig('showTotal', !showTotal)}
