@@ -1327,11 +1327,54 @@ const Dashboard = ({ user, config, onLogout, onChangeSource, onRenewUser }) => {
           triggerToast(`Không có sinh viên nào khớp với KPI "${kpiConfig.title || 'Chỉ số'}"`);
           return;
       }
-      setKpiDrilldown({ title: kpiConfig.title || 'Chỉ số', data: matchedRows });
+      setKpiDrilldown({ title: kpiConfig.title || 'Chỉ số', data: matchedRows, source: 'kpi' });
       setCurrentPage(1);
       setSelection({ start: { row: null, col: null }, end: { row: null, col: null }, isDragging: false });
       setView('table');
       triggerToast(`Đang xem ${matchedRows.length.toLocaleString('vi-VN')} SV từ KPI "${kpiConfig.title || 'Chỉ số'}"`);
+  };
+
+  const handleDrilldownRows = (title, rows, chosenCols = []) => {
+      if (!Array.isArray(rows) || rows.length === 0) {
+          triggerToast(`Không có sinh viên nào trong "${title || 'nhóm đã chọn'}"`);
+          return;
+      }
+      const validChosen = (chosenCols || []).filter(c => allColumns.includes(c));
+      if (validChosen.length > 0) {
+          setResultState(prev => ({ ...prev, visibleCols: validChosen }));
+      }
+      setKpiDrilldown({ title: title || 'Bốc nhanh dữ liệu', data: rows, source: 'extract' });
+      setCurrentPage(1);
+      setSelection({ start: { row: null, col: null }, end: { row: null, col: null }, isDragging: false });
+      setView('table');
+      triggerToast(`Đang xem ${rows.length.toLocaleString('vi-VN')} SV từ "${title || 'Bốc nhanh'}"`);
+  };
+
+  const handleApplyExtractToQuery = (newRules, label) => {
+      if (!Array.isArray(newRules) || newRules.length === 0) return;
+      const existingActive = (queryConfig.filters || []).filter(isConditionActive);
+      const stampedNew = newRules.map((r, i) => ({
+          ...r,
+          id: Date.now() + i + Math.floor(Math.random() * 1000),
+          operator: existingActive.length === 0 && i === 0 ? 'AND' : (r.operator || 'AND')
+      }));
+      const nextFilters = [...existingActive, ...stampedNew];
+      const nextQuery = { ...queryConfig, filters: nextFilters };
+
+      setHistory(prev => ({
+          past: [...prev.past, { config: JSON.parse(JSON.stringify(queryConfig)), bulkFilterMode, result: { ...resultState } }],
+          future: []
+      }));
+      setQueryConfig(nextQuery);
+      const validCols = (nextQuery.selectedCols || []).filter(c => allColumns.includes(c));
+      const finalCols = validCols.length > 0 ? validCols : allColumns.slice(0, 5);
+      const filtered = computeFilteredData(rawData, allColumns, nextQuery, bulkFilterMode);
+      setResultState({ data: filtered, visibleCols: finalCols, isExecuted: true });
+      setKpiDrilldown(null);
+      setCurrentPage(1);
+      setIsQueryBuilderOpen(true);
+      setView('table');
+      triggerToast(`Đã đưa điều kiện "${label}" vào Bộ lọc truy vấn (${filtered.filter(r => !r._isBlank).length.toLocaleString('vi-VN')} SV)!`, 3500);
   };
 
   const getSelectionRange = useCallback(() => { const { start, end } = selection; if (start.row === null) return null; return { minR: Math.min(start.row, end.row), maxR: Math.max(start.row, end.row), minC: Math.min(start.col, end.col), maxC: Math.max(start.col, end.col) }; }, [selection]);
@@ -1799,7 +1842,7 @@ const Dashboard = ({ user, config, onLogout, onChangeSource, onRenewUser }) => {
                     <div className="flex items-center gap-2 font-medium">
                         <Filter size={14} className="text-blue-700" aria-hidden="true" />
                         <span>
-                            Đang xem danh sách từ KPI <strong>&quot;{kpiDrilldown.title}&quot;</strong> (<span className="tabular-nums">{kpiDrilldown.data.length.toLocaleString('vi-VN')}</span> SV)
+                            {kpiDrilldown.source === 'extract' ? 'Đang xem danh sách bốc nhanh' : 'Đang xem danh sách từ KPI'} <strong>&quot;{kpiDrilldown.title}&quot;</strong> (<span className="tabular-nums">{kpiDrilldown.data.length.toLocaleString('vi-VN')}</span> SV)
                         </span>
                     </div>
                     <button
@@ -1890,6 +1933,10 @@ const Dashboard = ({ user, config, onLogout, onChangeSource, onRenewUser }) => {
                             reorderKPI={reorderKPI}
                             removeKPI={removeKPI}
                             onInspectKPI={handleInspectKPI}
+                            onDrilldownRows={handleDrilldownRows}
+                            onApplyExtractToQuery={handleApplyExtractToQuery}
+                            onNotify={triggerToast}
+                            visibleCols={resultState.visibleCols}
                             onUpdate={updateChart}
                             duplicateChart={duplicateChart}
                             reorderChart={reorderChart}

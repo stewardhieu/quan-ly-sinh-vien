@@ -23,6 +23,7 @@ import {
     NO_VALUE_CONDITIONS
 } from '../filterUtils';
 import { MultiValueSelectModal } from './QueryModals';
+import { QuickExtractModal } from './QuickExtractModal';
 import { useDialogFocus } from './DialogShell';
 
 export const KPI_LAYOUT_GRID_COLS = {
@@ -109,7 +110,7 @@ export const normalizeChartLayout = (layout, items = []) => {
     return { columns, height, sections, collapsed };
 };
 
-const CustomChartTooltip = ({ active, payload, label, grandTotal }) => {
+const CustomChartTooltip = ({ active, payload, label, grandTotal, canExtract = false }) => {
     if (!active || !payload || !payload.length) return null;
 
     const rowPayload = payload[0]?.payload;
@@ -166,6 +167,11 @@ const CustomChartTooltip = ({ active, payload, label, grandTotal }) => {
                     </span>
                 </div>
             )}
+            {canExtract && (
+                <div className="mt-1.5 pt-1 border-t border-slate-100 text-[10px] font-medium text-blue-700">
+                    Nhấp vào cột / mảng màu để bốc nhanh danh sách SV
+                </div>
+            )}
         </div>
     );
 };
@@ -184,6 +190,7 @@ const ChartCard = ({
     onSaveChart,
     onDuplicate,
     onFullscreen,
+    onExtractData,
     onMovePrev,
     onMoveNext,
     isFullscreenModal = false,
@@ -209,6 +216,7 @@ const ChartCard = ({
     const cardSpan = Number(config.span) || 1;
     const [displayMode, setDisplayMode] = useState('chart');
     const [isDragArmed, setIsDragArmed] = useState(false);
+    const segmentClickedRef = useRef(false);
 
     const columns = Object.keys(data[0] || {}).filter((c) => c !== '_isBlank');
 
@@ -260,13 +268,35 @@ const ChartCard = ({
         const segmentTotals = {};
         segments.forEach((seg) => { segmentTotals[seg] = 0; });
 
+        const rowsByX = new Map();
+        const rowsBySeg = new Map();
+        const rowsByCell = new Map();
+        const xHasNonEmpty = new Map();
+        const segHasNonEmpty = new Map();
+
         const grouped = validData.reduce((acc, row) => {
+            const rawXClean = stripInvisibleChars(row[xAxis]).normalize('NFC').trim();
             const xVal = resolveX(row[xAxis]);
+            if (rawXClean) xHasNonEmpty.set(xVal, true);
+
             if (!acc[xVal]) {
                 acc[xVal] = { name: xVal, _total: 0 };
                 segments.forEach((seg) => { acc[xVal][seg] = 0; });
             }
+            if (!rowsByX.has(xVal)) rowsByX.set(xVal, []);
+            rowsByX.get(xVal).push(row);
+
             const segKey = segmentBy ? resolveSeg(row[segmentBy]) : 'count';
+            if (segmentBy) {
+                const rawSegClean = stripInvisibleChars(row[segmentBy]).normalize('NFC').trim();
+                if (rawSegClean) segHasNonEmpty.set(segKey, true);
+                if (!rowsBySeg.has(segKey)) rowsBySeg.set(segKey, []);
+                rowsBySeg.get(segKey).push(row);
+                const cellKey = `${xVal}\0${segKey}`;
+                if (!rowsByCell.has(cellKey)) rowsByCell.set(cellKey, []);
+                rowsByCell.get(cellKey).push(row);
+            }
+
             acc[xVal][segKey] += 1;
             acc[xVal]._total += 1;
             segmentTotals[segKey] = (segmentTotals[segKey] || 0) + 1;
@@ -301,9 +331,92 @@ const ChartCard = ({
             totalGroupsCount: allGroups.length,
             keys: segments,
             segmentTotals,
-            grandTotal: validData.length
+            grandTotal: validData.length,
+            validData,
+            rowsByX,
+            rowsBySeg,
+            rowsByCell,
+            xHasNonEmpty,
+            segHasNonEmpty
         };
     }, [data, xAxis, segmentBy, sortBy, limit]);
+
+    const getXBreakdown = (xVal) => {
+        if (!segmentBy || xVal === null || xVal === undefined) return [];
+        return processed.keys
+            .map((seg) => {
+                const rows = processed.rowsByCell.get(`${xVal}\0${seg}`) || [];
+                return { label: seg, count: rows.length, rows };
+            })
+            .filter((item) => item.count > 0)
+            .sort((a, b) => b.count - a.count);
+    };
+
+    const openExtract = ({ scope, xValue = null, segmentValue = null }) => {
+        if (!onExtractData) return;
+        const xRows = xValue !== null && xValue !== undefined ? (processed.rowsByX.get(xValue) || []) : [];
+        const xBreakdown = getXBreakdown(xValue);
+        const effectiveSeg = segmentValue !== null && segmentValue !== undefined
+            ? segmentValue
+            : (xBreakdown[0]?.label ?? null);
+        const cellRows = (xValue !== null && xValue !== undefined && effectiveSeg !== null)
+            ? (processed.rowsByCell.get(`${xValue}\0${effectiveSeg}`) || [])
+            : [];
+        const segRows = effectiveSeg !== null ? (processed.rowsBySeg.get(effectiveSeg) || []) : [];
+
+        const targetRows = scope === 'cell'
+            ? cellRows
+            : scope === 'x'
+                ? xRows
+                : scope === 'segment'
+                    ? segRows
+                    : processed.validData;
+        if (!targetRows || targetRows.length === 0) return;
+
+        const segmentByMap = {};
+        for (const [k, v] of processed.rowsBySeg.entries()) {
+            segmentByMap[k] = v;
+        }
+
+        const makeFilterRule = (col, val, hasNonEmptyMap) => {
+            const isEmptyGroup = val === 'N/A' && !hasNonEmptyMap.get(val);
+            return {
+                id: Date.now() + Math.floor(Math.random() * 10000),
+                column: col,
+                condition: isEmptyGroup ? 'is_empty' : 'equals',
+                value: isEmptyGroup ? '' : String(val),
+                operator: 'AND'
+            };
+        };
+
+        onExtractData({
+            sourceTitle: title || `Biểu đồ: ${xAxis || 'Dữ liệu'}${segmentBy ? ' × ' + segmentBy : ''}`,
+            sourceType: 'chart',
+            xAxis,
+            xValue,
+            segmentBy: segmentBy || '',
+            segmentValue: effectiveSeg,
+            initialScope: scope,
+            rowsByScope: {
+                cell: cellRows,
+                x: xRows,
+                segment: segRows,
+                segmentByMap,
+                all: processed.validData
+            },
+            xBreakdown,
+            buildFilterRules: (chosenScope, chosenSeg) => {
+                const rules = [];
+                if ((chosenScope === 'cell' || chosenScope === 'x') && xAxis && xValue !== null && xValue !== undefined) {
+                    rules.push(makeFilterRule(xAxis, xValue, processed.xHasNonEmpty));
+                }
+                if ((chosenScope === 'cell' || chosenScope === 'segment') && segmentBy && chosenSeg !== null && chosenSeg !== undefined) {
+                    rules.push(makeFilterRule(segmentBy, chosenSeg, processed.segHasNonEmpty));
+                }
+                return rules;
+            }
+        });
+    };
 
     const COLORS = ['#003366', '#FF8042', '#00C49F', '#FFBB28', '#FF4444', '#8884d8', '#82ca9d'];
 
@@ -419,12 +532,20 @@ const ChartCard = ({
                     <tbody>
                         {processed.data.map((row) => (
                             <tr key={row.name} className="hover:bg-slate-50 border-b border-slate-100">
-                                <td className="p-2 border-r border-slate-200 font-medium text-slate-800 sticky left-0 bg-white">
+                                <td
+                                    onClick={() => openExtract({ scope: 'x', xValue: row.name })}
+                                    title={onExtractData ? `Nhấp để bốc nhanh ${row._total.toLocaleString('vi-VN')} SV của "${row.name}"` : undefined}
+                                    className={`p-2 border-r border-slate-200 font-medium text-slate-800 sticky left-0 bg-white ${onExtractData ? 'cursor-pointer hover:text-blue-800 hover:bg-blue-50/70' : ''}`}
+                                >
                                     {row.name}
                                 </td>
                                 {!segmentBy ? (
                                     <>
-                                        <td className="p-2 border-r border-slate-200 text-right font-semibold text-blue-900 tabular-nums">
+                                        <td
+                                            onClick={() => (row.count || 0) > 0 && openExtract({ scope: 'x', xValue: row.name })}
+                                            title={onExtractData && (row.count || 0) > 0 ? `Nhấp để bốc nhanh ${(row.count || 0).toLocaleString('vi-VN')} SV` : undefined}
+                                            className={`p-2 border-r border-slate-200 text-right font-semibold text-blue-900 tabular-nums ${onExtractData && (row.count || 0) > 0 ? 'cursor-pointer hover:bg-blue-100/70 hover:underline underline-offset-2' : ''}`}
+                                        >
                                             {(row.count || 0).toLocaleString('vi-VN')}
                                         </td>
                                         <td className="p-2 text-right text-slate-600 tabular-nums">
@@ -433,12 +554,25 @@ const ChartCard = ({
                                     </>
                                 ) : (
                                     <>
-                                        {processed.keys.map((seg) => (
-                                            <td key={seg} className="p-2 border-r border-slate-200 text-right text-slate-700 tabular-nums">
-                                                {(row[seg] || 0) > 0 ? (row[seg] || 0).toLocaleString('vi-VN') : <span className="text-slate-400">0</span>}
-                                            </td>
-                                        ))}
-                                        <td className="p-2 text-right font-bold text-blue-900 bg-blue-50/50 tabular-nums">
+                                        {processed.keys.map((seg) => {
+                                            const cellCount = row[seg] || 0;
+                                            const clickable = Boolean(onExtractData) && cellCount > 0;
+                                            return (
+                                                <td
+                                                    key={seg}
+                                                    onClick={() => clickable && openExtract({ scope: 'cell', xValue: row.name, segmentValue: seg })}
+                                                    title={clickable ? `Nhấp để bốc nhanh ${cellCount.toLocaleString('vi-VN')} SV (${row.name} × ${seg})` : undefined}
+                                                    className={`p-2 border-r border-slate-200 text-right text-slate-700 tabular-nums ${clickable ? 'cursor-pointer hover:bg-blue-100/70 hover:text-blue-900 hover:font-semibold hover:underline underline-offset-2' : ''}`}
+                                                >
+                                                    {cellCount > 0 ? cellCount.toLocaleString('vi-VN') : <span className="text-slate-400">0</span>}
+                                                </td>
+                                            );
+                                        })}
+                                        <td
+                                            onClick={() => (row._total || 0) > 0 && openExtract({ scope: 'x', xValue: row.name })}
+                                            title={onExtractData && (row._total || 0) > 0 ? `Nhấp để bốc nhanh cả hàng "${row.name}" (${(row._total || 0).toLocaleString('vi-VN')} SV)` : undefined}
+                                            className={`p-2 text-right font-bold text-blue-900 bg-blue-50/50 tabular-nums ${onExtractData && (row._total || 0) > 0 ? 'cursor-pointer hover:bg-blue-100 hover:underline underline-offset-2' : ''}`}
+                                        >
                                             {(row._total || 0).toLocaleString('vi-VN')}
                                         </td>
                                     </>
@@ -451,19 +585,36 @@ const ChartCard = ({
                             <td className="p-2 border-r border-slate-200 sticky left-0 bg-slate-100">Tổng cộng (Sum)</td>
                             {!segmentBy ? (
                                 <>
-                                    <td className="p-2 border-r border-slate-200 text-right tabular-nums">
+                                    <td
+                                        onClick={() => processed.grandTotal > 0 && openExtract({ scope: 'all' })}
+                                        title={onExtractData ? 'Nhấp để bốc nhanh toàn bộ danh sách' : undefined}
+                                        className={`p-2 border-r border-slate-200 text-right tabular-nums ${onExtractData ? 'cursor-pointer hover:bg-blue-200/70 hover:underline' : ''}`}
+                                    >
                                         {processed.grandTotal.toLocaleString('vi-VN')}
                                     </td>
                                     <td className="p-2 text-right tabular-nums">100%</td>
                                 </>
                             ) : (
                                 <>
-                                    {processed.keys.map((seg) => (
-                                        <td key={seg} className="p-2 border-r border-slate-200 text-right tabular-nums">
-                                            {(processed.segmentTotals[seg] || 0).toLocaleString('vi-VN')}
-                                        </td>
-                                    ))}
-                                    <td className="p-2 text-right bg-blue-100 tabular-nums">
+                                    {processed.keys.map((seg) => {
+                                        const segTotal = processed.segmentTotals[seg] || 0;
+                                        const clickable = Boolean(onExtractData) && segTotal > 0;
+                                        return (
+                                            <td
+                                                key={seg}
+                                                onClick={() => clickable && openExtract({ scope: 'segment', segmentValue: seg })}
+                                                title={clickable ? `Nhấp để bốc nhanh toàn bộ nhánh "${seg}" (${segTotal.toLocaleString('vi-VN')} SV)` : undefined}
+                                                className={`p-2 border-r border-slate-200 text-right tabular-nums ${clickable ? 'cursor-pointer hover:bg-blue-200/70 hover:underline' : ''}`}
+                                            >
+                                                {segTotal.toLocaleString('vi-VN')}
+                                            </td>
+                                        );
+                                    })}
+                                    <td
+                                        onClick={() => processed.grandTotal > 0 && openExtract({ scope: 'all' })}
+                                        title={onExtractData ? 'Nhấp để bốc nhanh toàn bộ danh sách' : undefined}
+                                        className={`p-2 text-right bg-blue-100 tabular-nums ${onExtractData ? 'cursor-pointer hover:bg-blue-200 hover:underline' : ''}`}
+                                    >
                                         {processed.grandTotal.toLocaleString('vi-VN')}
                                     </td>
                                 </>
@@ -472,7 +623,17 @@ const ChartCard = ({
                     </tfoot>
                 </table>
             </div>
-            {processed.totalGroupsCount > processed.data.length && (
+            {onExtractData && (
+                <div className="px-3 py-1 bg-blue-50/70 border-t border-blue-100 text-[11px] text-blue-800 flex justify-between items-center gap-2">
+                    <span>Nhấp trực tiếp vào bất kỳ con số hoặc tên nhóm nào để bốc nhanh danh sách SV.</span>
+                    {processed.totalGroupsCount > processed.data.length && (
+                        <button onClick={() => updateConfig('limit', 'all')} className="font-bold underline hover:text-blue-950 shrink-0 tabular-nums">
+                            Hiện tất cả ({processed.totalGroupsCount})
+                        </button>
+                    )}
+                </div>
+            )}
+            {!onExtractData && processed.totalGroupsCount > processed.data.length && (
                 <div className="px-3 py-1 bg-amber-50 border-t border-amber-200 text-[11px] text-amber-900 flex justify-between items-center">
                     <span className="tabular-nums">Đang hiển thị {processed.data.length}/{processed.totalGroupsCount} nhóm</span>
                     <button onClick={() => updateConfig('limit', 'all')} className="font-bold underline hover:text-amber-950">
@@ -488,6 +649,45 @@ const ChartCard = ({
 
         const Cmp = { bar: BarChart, bar_horizontal: BarChart, line: LineChart, area: AreaChart, pie: PieChart }[type] || BarChart;
 
+        const handleChartSlotClick = (state) => {
+            if (!onExtractData || segmentClickedRef.current) return;
+            const xVal = state?.activeLabel;
+            if (xVal === undefined || xVal === null) return;
+            if (segmentBy) {
+                const breakdown = getXBreakdown(xVal);
+                if (breakdown.length === 1) {
+                    openExtract({ scope: 'cell', xValue: xVal, segmentValue: breakdown[0].label });
+                } else {
+                    openExtract({ scope: 'x', xValue: xVal, segmentValue: breakdown[0]?.label ?? null });
+                }
+            } else {
+                openExtract({ scope: 'x', xValue: xVal });
+            }
+        };
+
+        const handleSegmentClick = (segKey, xVal) => {
+            if (!onExtractData || xVal === undefined || xVal === null) return;
+            segmentClickedRef.current = true;
+            setTimeout(() => { segmentClickedRef.current = false; }, 0);
+            if (segmentBy && segKey !== 'count') {
+                openExtract({ scope: 'cell', xValue: xVal, segmentValue: segKey });
+            } else {
+                openExtract({ scope: 'x', xValue: xVal });
+            }
+        };
+
+        const handleLegendClick = (entry) => {
+            if (!onExtractData || !entry) return;
+            if (type === 'pie') {
+                const xVal = entry.value;
+                if (xVal !== undefined && xVal !== null) openExtract({ scope: 'x', xValue: xVal });
+                return;
+            }
+            if (segmentBy && entry.dataKey && entry.dataKey !== 'count') {
+                openExtract({ scope: 'segment', segmentValue: entry.dataKey });
+            }
+        };
+
         if (type === 'pie') {
             return (
                 <ResponsiveContainer width="100%" height="100%">
@@ -501,11 +701,19 @@ const ChartCard = ({
                             outerRadius={isFullscreenModal ? '68%' : '58%'}
                             labelLine={{ strokeWidth: 1 }}
                             label={({ value, percent }) => percent >= 0.03 ? `${Number(value).toLocaleString('vi-VN')} (${(percent * 100).toFixed(1)}%)` : ''}
+                            onClick={(sliceData) => {
+                                const xVal = sliceData?.name ?? sliceData?.payload?.name;
+                                if (xVal !== undefined && xVal !== null) openExtract({ scope: 'x', xValue: xVal });
+                            }}
+                            style={{ cursor: onExtractData ? 'pointer' : 'default' }}
                         >
                             {processed.data.map((e, i) => <Cell key={i} fill={COLORS[i % COLORS.length]} />)}
                         </Pie>
-                        <RechartsTooltip content={<CustomChartTooltip grandTotal={processed.grandTotal} />} />
-                        <Legend wrapperStyle={{ maxHeight: 72, overflowY: 'auto', fontSize: 11 }} />
+                        <RechartsTooltip content={<CustomChartTooltip grandTotal={processed.grandTotal} canExtract={Boolean(onExtractData)} />} />
+                        <Legend
+                            onClick={handleLegendClick}
+                            wrapperStyle={{ maxHeight: 72, overflowY: 'auto', fontSize: 11, cursor: onExtractData ? 'pointer' : 'default' }}
+                        />
                     </PieChart>
                 </ResponsiveContainer>
             );
@@ -516,7 +724,13 @@ const ChartCard = ({
             const innerHeight = Math.max(280, processed.data.length * 32 + 64);
             const chartEl = (
                 <ResponsiveContainer width="100%" height={needsInnerScroll ? innerHeight : '100%'}>
-                    <BarChart data={processed.data} layout="vertical" margin={{ top: 10, right: 58, left: 8, bottom: 8 }}>
+                    <BarChart
+                        data={processed.data}
+                        layout="vertical"
+                        margin={{ top: 10, right: 58, left: 8, bottom: 8 }}
+                        onClick={handleChartSlotClick}
+                        style={{ cursor: onExtractData ? 'pointer' : 'default' }}
+                    >
                         <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
                         <XAxis type="number" tick={{ fontSize: 11 }} />
                         <YAxis
@@ -530,9 +744,10 @@ const ChartCard = ({
                                 return s.length > 22 ? `${s.slice(0, 21)}…` : s;
                             }}
                         />
-                        <RechartsTooltip content={<CustomChartTooltip grandTotal={processed.grandTotal} />} />
+                        <RechartsTooltip content={<CustomChartTooltip grandTotal={processed.grandTotal} canExtract={Boolean(onExtractData)} />} />
                         <Legend
-                            wrapperStyle={{ maxHeight: 68, overflowY: 'auto', fontSize: 11, paddingTop: 4 }}
+                            onClick={handleLegendClick}
+                            wrapperStyle={{ maxHeight: 68, overflowY: 'auto', fontSize: 11, paddingTop: 4, cursor: onExtractData && segmentBy ? 'pointer' : 'default' }}
                             formatter={(value, entry) => {
                                 if (!segmentBy) return value;
                                 const segTotal = processed.segmentTotals[entry.dataKey];
@@ -554,6 +769,8 @@ const ChartCard = ({
                                     stackId={segmentBy ? 'a' : undefined}
                                     name={key === 'count' ? 'Số lượng' : key}
                                     isAnimationActive={false}
+                                    cursor={onExtractData ? 'pointer' : 'default'}
+                                    onClick={(barData) => handleSegmentClick(key, barData?.payload?.name ?? barData?.name)}
                                 >
                                     {totalLabel}
                                 </Bar>
@@ -571,7 +788,12 @@ const ChartCard = ({
 
         return (
             <ResponsiveContainer width="100%" height="100%">
-                <Cmp data={processed.data} margin={{ top: 28, right: 18, left: 6, bottom: 8 }}>
+                <Cmp
+                    data={processed.data}
+                    margin={{ top: 28, right: 18, left: 6, bottom: 8 }}
+                    onClick={handleChartSlotClick}
+                    style={{ cursor: onExtractData ? 'pointer' : 'default' }}
+                >
                     <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
                     <XAxis
                         dataKey="name"
@@ -587,9 +809,10 @@ const ChartCard = ({
                         }}
                     />
                     <YAxis width={54} tick={{ fontSize: 11 }} />
-                    <RechartsTooltip content={<CustomChartTooltip grandTotal={processed.grandTotal} />} />
+                    <RechartsTooltip content={<CustomChartTooltip grandTotal={processed.grandTotal} canExtract={Boolean(onExtractData)} />} />
                     <Legend
-                        wrapperStyle={{ maxHeight: 72, overflowY: 'auto', fontSize: 11, paddingTop: 4 }}
+                        onClick={handleLegendClick}
+                        wrapperStyle={{ maxHeight: 72, overflowY: 'auto', fontSize: 11, paddingTop: 4, cursor: onExtractData && segmentBy ? 'pointer' : 'default' }}
                         formatter={(value, entry) => {
                             if (!segmentBy) return value;
                             const segTotal = processed.segmentTotals[entry.dataKey];
@@ -612,10 +835,35 @@ const ChartCard = ({
                             <LabelList dataKey="_total" content={renderTotalLabel} />
                         ) : null;
 
-                        if (type === 'bar') return <Bar {...props}>{totalLabel}</Bar>;
-                        if (type === 'line') return <Line type="monotone" {...props} strokeWidth={2}>{!segmentBy && totalLabel}</Line>;
-                        if (type === 'area') return <Area type="monotone" {...props}>{totalLabel}</Area>;
-                        return <Bar {...props}>{totalLabel}</Bar>;
+                        if (type === 'bar') {
+                            return (
+                                <Bar
+                                    {...props}
+                                    cursor={onExtractData ? 'pointer' : 'default'}
+                                    onClick={(barData) => handleSegmentClick(key, barData?.payload?.name ?? barData?.name)}
+                                >
+                                    {totalLabel}
+                                </Bar>
+                            );
+                        }
+                        const dotAction = onExtractData
+                            ? {
+                                r: 5,
+                                cursor: 'pointer',
+                                onClick: (_e, dotPayload) => handleSegmentClick(key, dotPayload?.payload?.name)
+                            }
+                            : undefined;
+                        if (type === 'line') return <Line type="monotone" {...props} strokeWidth={2} activeDot={dotAction}>{!segmentBy && totalLabel}</Line>;
+                        if (type === 'area') return <Area type="monotone" {...props} activeDot={dotAction}>{totalLabel}</Area>;
+                        return (
+                            <Bar
+                                {...props}
+                                cursor={onExtractData ? 'pointer' : 'default'}
+                                onClick={(barData) => handleSegmentClick(key, barData?.payload?.name ?? barData?.name)}
+                            >
+                                {totalLabel}
+                            </Bar>
+                        );
                     })}
                 </Cmp>
             </ResponsiveContainer>
@@ -667,9 +915,15 @@ const ChartCard = ({
                     />
                 </div>
                 <div className="flex items-center gap-1 shrink-0">
-                    <span className="text-[11px] font-bold text-blue-900 bg-blue-50 px-2 py-0.5 rounded whitespace-nowrap tabular-nums">
+                    <button
+                        type="button"
+                        onClick={() => openExtract({ scope: 'all' })}
+                        disabled={!onExtractData || processed.grandTotal === 0}
+                        title={onExtractData ? 'Nhấp để bốc nhanh toàn bộ danh sách sinh viên của biểu đồ này' : undefined}
+                        className={`text-[11px] font-bold text-blue-900 bg-blue-50 px-2 py-0.5 rounded whitespace-nowrap tabular-nums transition-colors ${onExtractData && processed.grandTotal > 0 ? 'hover:bg-blue-100 cursor-pointer' : ''}`}
+                    >
                         Tổng: {processed.grandTotal.toLocaleString('vi-VN')}
-                    </span>
+                    </button>
                     {!isFullscreenModal && (onMovePrev || onMoveNext) && (
                         <div className="flex items-center">
                             <button
@@ -1119,6 +1373,7 @@ const KPIWidget = ({
     onEdit,
     onDuplicate,
     onInspect,
+    onQuickExtract,
     onMovePrev,
     onMoveNext,
     density = 'normal',
@@ -1258,8 +1513,8 @@ const KPIWidget = ({
                 {summaryText}
             </div>
 
-            {/* Floating desktop bottom-right move + inspect pill */}
-            {(onMovePrev || onMoveNext || onInspect) && (
+            {/* Floating desktop bottom-right move + quick extract pill */}
+            {(onMovePrev || onMoveNext || onQuickExtract || onInspect) && (
                 <div className="hidden md:flex items-center gap-1 absolute bottom-1.5 right-1.5 z-10 bg-white/95 backdrop-blur-sm border border-slate-200/90 shadow-sm rounded-lg px-1.5 py-0.5 opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto transition-opacity">
                     {(onMovePrev || onMoveNext) && (
                         <span className="flex items-center">
@@ -1285,12 +1540,17 @@ const KPIWidget = ({
                             </button>
                         </span>
                     )}
-                    {onInspect && (
+                    {(onQuickExtract || onInspect) && (
                         <button
-                            onClick={(e) => { e.stopPropagation(); onInspect(); }}
+                            onClick={(e) => {
+                                e.stopPropagation();
+                                if (onQuickExtract) onQuickExtract();
+                                else if (onInspect) onInspect();
+                            }}
+                            title="Bốc nhanh danh sách SV (Copy bảng, Copy 1 cột, Xuất Excel)"
                             className="text-[11px] font-bold text-blue-700 hover:underline whitespace-nowrap px-1"
                         >
-                            Xem DS →
+                            {onQuickExtract ? 'Bốc nhanh →' : 'Xem DS →'}
                         </button>
                     )}
                 </div>
@@ -1348,12 +1608,16 @@ const KPIWidget = ({
                             </button>
                         </>
                     )}
-                    {onInspect && (
+                    {(onQuickExtract || onInspect) && (
                         <button
-                            onClick={(e) => { e.stopPropagation(); onInspect(); }}
+                            onClick={(e) => {
+                                e.stopPropagation();
+                                if (onQuickExtract) onQuickExtract();
+                                else if (onInspect) onInspect();
+                            }}
                             className="text-[11px] font-bold text-blue-700 hover:underline whitespace-nowrap"
                         >
-                            Xem DS →
+                            {onQuickExtract ? 'Bốc nhanh →' : 'Xem DS →'}
                         </button>
                     )}
                 </div>
@@ -1462,6 +1726,10 @@ export const SuperAnalytics = ({
     reorderKPI,
     removeKPI,
     onInspectKPI,
+    onDrilldownRows,
+    onApplyExtractToQuery,
+    onNotify,
+    visibleCols = [],
     onUpdate,
     duplicateChart,
     reorderChart,
@@ -1501,6 +1769,7 @@ export const SuperAnalytics = ({
     const [editingKPIId, setEditingKPIId] = useState(null);
     const [kpiForm, setKpiForm] = useState(() => createDefaultKPIForm(cols[0]));
     const [kpiSuggestionCondId, setKpiSuggestionCondId] = useState(null);
+    const [extractContext, setExtractContext] = useState(null);
     const kpiTitleInputRef = useRef(null);
 
     const [draggingKpiId, setDraggingKpiId] = useState(null);
@@ -1712,6 +1981,31 @@ export const SuperAnalytics = ({
     const removeChart = (id) => {
         if (String(fullscreenChartId) === String(id)) setFullscreenChartId(null);
         setCharts((p) => p.filter((c) => String(c.id) !== String(id)));
+    };
+
+    const handleQuickExtractKPI = (kpiConfig) => {
+        const validData = (data || []).filter((d) => !d._isBlank);
+        const matchedRows = evaluateKPIRows(validData, kpiConfig);
+        if (matchedRows.length === 0) {
+            if (onNotify) onNotify(`Không có sinh viên nào khớp với KPI "${kpiConfig.title || 'Chỉ số'}"`);
+            return;
+        }
+        const activeConds = getKPIEffectiveConditions(kpiConfig).filter(isConditionActive);
+        setExtractContext({
+            sourceTitle: `KPI: ${kpiConfig.title || 'Chỉ số'}`,
+            sourceType: 'kpi',
+            initialScope: 'all',
+            rowsByScope: { all: matchedRows },
+            buildFilterRules: activeConds.length > 0
+                ? () => activeConds.map((c, i) => ({
+                    id: Date.now() + i,
+                    column: c.column,
+                    condition: c.condition || 'contains',
+                    value: c.value ?? '',
+                    operator: i === 0 ? 'AND' : (c.operator || 'OR')
+                }))
+                : null
+        });
     };
 
     const parseDragId = (e, fallbackState, prefix) => {
@@ -1953,6 +2247,7 @@ export const SuperAnalytics = ({
                                             density={normalizedKpiLayout.density}
                                             gridColumns={normalizedKpiLayout.columns}
                                             onInspect={onInspectKPI ? () => onInspectKPI(kpi) : undefined}
+                                            onQuickExtract={() => handleQuickExtractKPI(kpi)}
                                             onDuplicate={duplicateKPI ? () => duplicateKPI(kpi) : undefined}
                                             onMovePrev={kIdx > 0 && reorderKPI ? () => reorderKPI(kpi.id, sectionKpis[kIdx - 1].id, sectionName) : undefined}
                                             onMoveNext={kIdx < sectionKpis.length - 1 && reorderKPI ? () => reorderKPI(kpi.id, sectionKpis[kIdx + 1].id, sectionName) : undefined}
@@ -2318,6 +2613,7 @@ export const SuperAnalytics = ({
                                                     onMovePrev={cIdx > 0 && reorderChart ? () => reorderChart(chart.id, sectionCharts[cIdx - 1].id, sectionName) : undefined}
                                                     onMoveNext={cIdx < sectionCharts.length - 1 && reorderChart ? () => reorderChart(chart.id, sectionCharts[cIdx + 1].id, sectionName) : undefined}
                                                     onFullscreen={(id) => setFullscreenChartId(id)}
+                                                    onExtractData={setExtractContext}
                                                     isDragging={String(draggingChartId) === String(chart.id)}
                                                     isDragOver={String(dragOverChartId) === String(chart.id) && String(draggingChartId) !== String(chart.id)}
                                                     onDragStart={(e) => {
@@ -2383,6 +2679,7 @@ export const SuperAnalytics = ({
                             data={data}
                             isFullscreenModal
                             onCloseFullscreen={() => setFullscreenChartId(null)}
+                            onExtractData={setExtractContext}
                             onUpdate={(newData) => onUpdate(fullscreenChart.id, newData)}
                             onSaveChart={onSaveChartRequest}
                             onDuplicate={duplicateChart ? () => duplicateChart(fullscreenChart) : undefined}
@@ -2780,6 +3077,23 @@ export const SuperAnalytics = ({
                 }}
                 title={`Chọn giá trị: ${activeKPISuggestionCond?.column || ''}`}
                 zIndexClass="z-[60]"
+            />
+
+            <QuickExtractModal
+                isOpen={Boolean(extractContext)}
+                onClose={() => setExtractContext(null)}
+                extractContext={extractContext}
+                allColumns={cols}
+                defaultVisibleCols={visibleCols}
+                onOpenInTable={(label, rows, chosenCols) => {
+                    setFullscreenChartId(null);
+                    if (onDrilldownRows) onDrilldownRows(label, rows, chosenCols);
+                }}
+                onApplyToQueryFilter={(rules, label) => {
+                    setFullscreenChartId(null);
+                    if (onApplyExtractToQuery) onApplyExtractToQuery(rules, label);
+                }}
+                onNotify={onNotify}
             />
         </div>
     );
