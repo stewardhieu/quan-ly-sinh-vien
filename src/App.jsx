@@ -7,7 +7,7 @@ import {
   Settings, LogOut, FileSpreadsheet, Filter, List, Copy, Play, X, Plus, Trash2, ChevronDown,
   ChevronUp, Database, ArrowLeft, ArrowRight, ListFilter, RotateCcw,
   CheckCircle2, Cloud, Save, AlertCircle, ClipboardCheck, MousePointer2,
-  Bookmark, BookmarkPlus, Pin, PinOff, CopyPlus, Maximize2, Minimize2
+  Bookmark, BookmarkPlus, Pin, PinOff, CopyPlus, Maximize2, Minimize2, AlertTriangle
 } from 'lucide-react';
 import {
   API_KEY,
@@ -32,7 +32,12 @@ import {
   normalizeTextKey,
   checkSmartMatch,
   filterRowsByConditions,
-  formatConditionLogicSummary
+  formatConditionLogicSummary,
+  inspectConditionMatchGroups,
+  buildColumnOptionsWithCounts,
+  parseStrictNumber,
+  isConditionActive,
+  NO_VALUE_CONDITIONS
 } from './filterUtils';
 import { LoginScreen, SetupScreen } from './components/AuthScreens';
 import { ColumnSelectorModal, MultiValueSelectModal, AdvancedSortModal } from './components/QueryModals';
@@ -587,11 +592,27 @@ const Dashboard = ({ user, config, onLogout, onChangeSource, onRenewUser }) => {
         const rows = result.values;
         if (!rows || rows.length === 0) { setLoadError("Không tìm thấy dữ liệu trong vùng đã chọn."); setLoading(false); return; }
         
-        const headers = rows[0]; 
-        const dataRows = rows.slice(1);
+        const rawHeaders = rows[0] || [];
+        const headerEntries = [];
+        const seenHeaders = new Set();
+        rawHeaders.forEach((h, i) => {
+            const name = String(h ?? '').replace(/[\u200B-\u200D\uFEFF]/g, '');
+            if (name.trim() !== '' && !seenHeaders.has(name)) {
+                seenHeaders.add(name);
+                headerEntries.push({ name, index: i });
+            }
+        });
+        const headers = headerEntries.map((h) => h.name);
+        const dataRows = rows.slice(1).filter((row) =>
+            Array.isArray(row) &&
+            headerEntries.some(({ index }) => row[index] !== undefined && row[index] !== null && String(row[index]).trim() !== '')
+        );
         const formattedData = dataRows.map((row, index) => {
             const rowObject = { 'STT': index + 1 };
-            headers.forEach((header, i) => { rowObject[header] = row[i] ? String(row[i]) : ""; });
+            headerEntries.forEach(({ name, index: colIdx }) => {
+                const cell = row[colIdx];
+                rowObject[name] = cell !== undefined && cell !== null ? String(cell) : "";
+            });
             return rowObject;
         });
         setRawData(formattedData); setAllColumns(headers); 
@@ -638,7 +659,7 @@ const Dashboard = ({ user, config, onLogout, onChangeSource, onRenewUser }) => {
 
   useEffect(() => {
       const handleShortcut = (e) => {
-          if (isLibraryOpen || saveModalContext || isModalOpen || activeSuggestionFilter || isSortModalOpen) return;
+          if (isLibraryOpen || saveModalContext || isModalOpen || activeSuggestionFilter || isSortModalOpen || document.querySelector('[role="dialog"]')) return;
           if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') runQuery();
       };
       window.addEventListener('keydown', handleShortcut);
@@ -758,41 +779,92 @@ const Dashboard = ({ user, config, onLogout, onChangeSource, onRenewUser }) => {
 
   const addFilterCondition = () => setQueryConfig(prev => ({ ...prev, filters: [...prev.filters, { id: Date.now(), column: '', condition: 'contains', value: '', operator: 'AND' }] }));
   const removeFilterCondition = (id) => setQueryConfig(prev => ({ ...prev, filters: prev.filters.filter(f => f.id !== id) }));
-  const updateFilter = (id, field, value) => setQueryConfig(prev => ({ ...prev, filters: prev.filters.map(f => f.id === id ? { ...f, [field]: value } : f) }));
+  const updateFilter = (id, field, value) => setQueryConfig(prev => ({
+      ...prev,
+      filters: prev.filters.map((f, idx) => {
+          if (f.id !== id) return f;
+          const updated = { ...f, [field]: value };
+          const hasEarlierEqualsSameCol = idx > 0 && updated.column && prev.filters
+              .slice(0, idx)
+              .some(other => other.column === updated.column && other.condition === 'equals');
+          if (
+              hasEarlierEqualsSameCol &&
+              updated.operator === 'AND' &&
+              ((field === 'condition' && value === 'equals') || (field === 'column' && updated.condition === 'equals'))
+          ) {
+              updated.operator = 'OR';
+          }
+          return updated;
+      })
+  }));
+
+  const queryFilterDiagnostics = useMemo(() => {
+      if (!isQueryBuilderOpen || !rawData?.length) return {};
+      const out = {};
+      for (const f of queryConfig.filters) {
+          if (isConditionActive(f)) {
+              out[f.id] = inspectConditionMatchGroups(rawData, f);
+          }
+      }
+      return out;
+  }, [isQueryBuilderOpen, rawData, queryConfig.filters]);
   
   const openSuggestionModal = (filterId) => { setActiveSuggestionFilter(filterId); };
-  const handleSuggestionSave = (value, shouldSwitchToEquals = false) => {
+  const handleSuggestionSave = (value, suggestedCond = null) => {
       if (activeSuggestionFilter) {
+          const nextCondition = typeof suggestedCond === 'string'
+              ? suggestedCond
+              : suggestedCond
+                  ? 'equals'
+                  : null;
           setQueryConfig(prev => ({
               ...prev,
-              filters: prev.filters.map(f =>
-                  f.id === activeSuggestionFilter
-                      ? { ...f, value, ...(shouldSwitchToEquals ? { condition: 'equals' } : {}) }
-                      : f
-              )
+              filters: prev.filters.map((f, idx) => {
+                  if (f.id !== activeSuggestionFilter) return f;
+                  const updated = {
+                      ...f,
+                      value,
+                      ...(nextCondition ? { condition: nextCondition } : {})
+                  };
+                  const hasEarlierEqualsSameCol = idx > 0 && updated.column && prev.filters
+                      .slice(0, idx)
+                      .some(other => other.column === updated.column && other.condition === 'equals');
+                  if (hasEarlierEqualsSameCol && updated.operator === 'AND' && updated.condition === 'equals') {
+                      updated.operator = 'OR';
+                  }
+                  return updated;
+              })
           }));
           setActiveSuggestionFilter(null);
       }
   };
 
   const computeFilteredData = useCallback((sourceData, columnsList, cfg, filterMode) => {
-    let filtered = [...sourceData];
-    let orderedData = [];
+    const detailedFiltered = filterRowsByConditions(sourceData, cfg?.filters || []);
 
-    // LỌC THEO PASTE EXCEL (CHỈNH SỬA: Chèn dòng trắng nếu không tìm thấy)
+    // LỌC THEO PASTE EXCEL (Chèn dòng trắng nếu không tìm thấy để giữ căn hàng 1-1 với Excel)
     if (cfg?.bulkFilter?.values?.trim() && cfg?.bulkFilter?.column) {
       const targetCol = cfg.bulkFilter.column;
       const rawValues = cfg.bulkFilter.values.split(/[\n\r]+/).map(s => s.trim()).filter(s => s !== ''); 
       
       if (rawValues.length > 0) {
+          const orderedData = [];
+          let exactIndex = null;
+          if (filterMode === 'exact') {
+              exactIndex = new Map();
+              for (const row of detailedFiltered) {
+                  const key = normalizeTextKey(row[targetCol]);
+                  if (!exactIndex.has(key)) exactIndex.set(key, []);
+                  exactIndex.get(key).push(row);
+              }
+          }
+
           rawValues.forEach(val => {
               let matches = [];
-              const targetValKey = normalizeTextKey(val);
-
               if (filterMode === 'exact') {
-                  matches = filtered.filter(row => normalizeTextKey(row[targetCol]) === targetValKey);
+                  matches = exactIndex.get(normalizeTextKey(val)) || [];
               } else {
-                  matches = filtered.filter(row => checkSmartMatch(String(row[targetCol] || ''), val));
+                  matches = detailedFiltered.filter(row => checkSmartMatch(String(row[targetCol] || ''), val));
               }
 
               if (matches.length > 0) {
@@ -804,19 +876,45 @@ const Dashboard = ({ user, config, onLogout, onChangeSource, onRenewUser }) => {
                   orderedData.push(blankRow);
               }
           });
-          filtered = orderedData;
+          return orderedData;
       }
     }
 
-    return filterRowsByConditions(filtered, cfg?.filters || []);
+    return detailedFiltered;
   }, []);
 
   computeFilteredDataRef.current = computeFilteredData;
 
+  const queryPreviewSummary = useMemo(() => {
+      if (!isQueryBuilderOpen || !rawData?.length) return null;
+      const hasBulk = Boolean(queryConfig?.bulkFilter?.values?.trim() && queryConfig?.bulkFilter?.column);
+      const hasDetailed = (queryConfig?.filters || []).some(isConditionActive);
+      if (!hasBulk && !hasDetailed) {
+          return { matchedCount: rawData.length, blankCount: 0, totalCount: rawData.length, isFiltered: false };
+      }
+      if (hasBulk && bulkFilterMode !== 'exact') {
+          const bulkLines = queryConfig.bulkFilter.values.split(/[\n\r]+/).filter((s) => s.trim()).length;
+          if (bulkLines > 200) return null;
+      }
+      const previewRows = computeFilteredData(rawData, allColumns, queryConfig, bulkFilterMode);
+      const blankCount = previewRows.filter((r) => r._isBlank).length;
+      return {
+          matchedCount: previewRows.length - blankCount,
+          blankCount,
+          totalCount: rawData.length,
+          isFiltered: true
+      };
+  }, [isQueryBuilderOpen, rawData, allColumns, queryConfig, bulkFilterMode, computeFilteredData]);
+
   const runQuery = useCallback(() => {
-    setHistory(prev => ({ past: [...prev.past, { config: { ...queryConfig }, result: { ...resultState } }], future: [] }));
+    setHistory(prev => ({
+        past: [...prev.past, { config: JSON.parse(JSON.stringify(queryConfig)), bulkFilterMode, result: { ...resultState } }],
+        future: []
+    }));
+    const validCols = (queryConfig.selectedCols || []).filter(c => allColumns.includes(c));
+    const finalCols = validCols.length > 0 ? validCols : allColumns.slice(0, 5);
     const filtered = computeFilteredData(rawData, allColumns, queryConfig, bulkFilterMode);
-    setResultState({ data: filtered, visibleCols: queryConfig.selectedCols, isExecuted: true });
+    setResultState({ data: filtered, visibleCols: finalCols, isExecuted: true });
     setKpiDrilldown(null);
     setCurrentPage(1); setSortRules([]); 
     setView('table'); if (window.innerWidth < 768) setIsQueryBuilderOpen(false);
@@ -1097,7 +1195,7 @@ const Dashboard = ({ user, config, onLogout, onChangeSource, onRenewUser }) => {
       }
 
       setHistory((prev) => ({
-          past: [...prev.past, { config: { ...queryConfig }, result: { ...resultState } }],
+          past: [...prev.past, { config: JSON.parse(JSON.stringify(queryConfig)), bulkFilterMode, result: { ...resultState } }],
           future: []
       }));
 
@@ -1166,15 +1264,32 @@ const Dashboard = ({ user, config, onLogout, onChangeSource, onRenewUser }) => {
       }
   });
 
-  const getColumnOptions = useCallback((colName) => {
-      if (!colName || !rawData.length) return [];
-      return [...new Set(rawData.map(r => r[colName]))]
-          .filter(v => v !== undefined && v !== null && String(v).trim() !== '')
-          .sort((a, b) => String(a).localeCompare(String(b), 'vi', { numeric: true }));
-  }, [rawData]);
-
-  const handleUndo = () => { if (history.past.length === 0) return; const prev = history.past[history.past.length - 1]; setHistory({ past: history.past.slice(0, -1), future: [{ config: { ...queryConfig }, result: { ...resultState } }, ...history.future] }); setQueryConfig(prev.config); setResultState(prev.result); setKpiDrilldown(null); };
-  const handleRedo = () => { if (history.future.length === 0) return; const next = history.future[0]; setHistory({ past: [...history.past, { config: { ...queryConfig }, result: { ...resultState } }], future: history.future.slice(1) }); setQueryConfig(next.config); setResultState(next.result); setKpiDrilldown(null); };
+  const handleUndo = () => {
+      if (history.past.length === 0) return;
+      const prev = history.past[history.past.length - 1];
+      setHistory({
+          past: history.past.slice(0, -1),
+          future: [{ config: JSON.parse(JSON.stringify(queryConfig)), bulkFilterMode, result: { ...resultState } }, ...history.future]
+      });
+      setQueryConfig(prev.config);
+      if (prev.bulkFilterMode) setBulkFilterMode(prev.bulkFilterMode);
+      setResultState(prev.result);
+      setKpiDrilldown(null);
+      setCurrentPage(1);
+  };
+  const handleRedo = () => {
+      if (history.future.length === 0) return;
+      const next = history.future[0];
+      setHistory({
+          past: [...history.past, { config: JSON.parse(JSON.stringify(queryConfig)), bulkFilterMode, result: { ...resultState } }],
+          future: history.future.slice(1)
+      });
+      setQueryConfig(next.config);
+      if (next.bulkFilterMode) setBulkFilterMode(next.bulkFilterMode);
+      setResultState(next.result);
+      setKpiDrilldown(null);
+      setCurrentPage(1);
+  };
   
   const handleCellClick = (r, c) => {
       if (!isMobileSelectMode) return;
@@ -1223,7 +1338,7 @@ const Dashboard = ({ user, config, onLogout, onChangeSource, onRenewUser }) => {
   const handleCopyAll = () => { if (!activeTableRows.length) return; const headers = resultState.visibleCols.join('\t'); const body = activeTableRows.map(row => resultState.visibleCols.map(col => formatValue(row[col])).join('\t')).join('\n'); secureCopy(`${headers}\n${body}`).then(() => triggerToast(`Đã copy toàn bộ ${activeTableRows.length} dòng!`)); };
   
   const isCellSelected = (r, c) => { const rg = getSelectionRange(); return rg && r >= rg.minR && r <= rg.maxR && c >= rg.minC && c <= rg.maxC; };
-  const filteredColumns = allColumns.filter(c => c.toLowerCase().includes(colSearchTerm.toLowerCase()));
+  const filteredColumns = allColumns.filter(c => checkSmartMatch(c, colSearchTerm));
 
   const handleQuickSort = (key) => {
       if (sortRules.length > 0 && sortRules[0].column === key) {
@@ -1239,15 +1354,15 @@ const Dashboard = ({ user, config, onLogout, onChangeSource, onRenewUser }) => {
       let data = [...activeTableRows];
       data.sort((a, b) => {
           for (const rule of sortRules) {
-              const aVal = String(a[rule.column] || '');
-              const bVal = String(b[rule.column] || '');
+              const aTrim = String(a[rule.column] ?? '').trim();
+              const bTrim = String(b[rule.column] ?? '').trim();
               let comparison = 0;
-              const aTrim = aVal.trim();
-              const bTrim = bVal.trim();
-              const aIsNum = aTrim !== '' && !isNaN(Number(aTrim));
-              const bIsNum = bTrim !== '' && !isNaN(Number(bTrim));
-              if (aIsNum && bIsNum) {
-                  comparison = Number(aTrim) - Number(bTrim);
+              const aHasLeadingZeroId = /^0\d/.test(aTrim);
+              const bHasLeadingZeroId = /^0\d/.test(bTrim);
+              const aNum = aHasLeadingZeroId ? NaN : parseStrictNumber(aTrim);
+              const bNum = bHasLeadingZeroId ? NaN : parseStrictNumber(bTrim);
+              if (!Number.isNaN(aNum) && !Number.isNaN(bNum)) {
+                  comparison = aNum - bNum;
               } else {
                   comparison = aTrim.localeCompare(bTrim, 'vi', { numeric: true, sensitivity: 'base' });
               }
@@ -1259,7 +1374,7 @@ const Dashboard = ({ user, config, onLogout, onChangeSource, onRenewUser }) => {
   }, [activeTableRows, sortRules]);
 
   const currentTableData = useMemo(() => { if (itemsPerPage === 'all') return sortedData; const start = (currentPage - 1) * itemsPerPage; return sortedData.slice(start, start + itemsPerPage); }, [sortedData, currentPage, itemsPerPage]);
-  const totalPages = itemsPerPage === 'all' ? 1 : Math.ceil(sortedData.length / itemsPerPage);
+  const totalPages = itemsPerPage === 'all' ? 1 : Math.max(1, Math.ceil(sortedData.length / itemsPerPage));
   const handleItemsPerPageChange = (val) => { setItemsPerPage(val === 'all' ? 'all' : Number(val)); setCurrentPage(1); };
 
   const handleCopy = useCallback(async () => { 
@@ -1289,7 +1404,10 @@ const Dashboard = ({ user, config, onLogout, onChangeSource, onRenewUser }) => {
   }, [handleCopy, isLibraryOpen, saveModalContext, selection.start.row, view]);
 
   const activeFilterObj = queryConfig.filters.find(f => f.id === activeSuggestionFilter);
-  const suggestionOptions = activeFilterObj ? getColumnOptions(activeFilterObj.column) : [];
+  const suggestionData = useMemo(
+      () => buildColumnOptionsWithCounts(rawData, activeFilterObj?.column),
+      [rawData, activeFilterObj?.column]
+  );
   const suggestionInitialValue = activeFilterObj ? activeFilterObj.value : "";
 
   const renderSaveStatus = () => {
@@ -1501,27 +1619,97 @@ const Dashboard = ({ user, config, onLogout, onChangeSource, onRenewUser }) => {
                                     <Plus size={14} aria-hidden="true" /> <span className="font-medium">Thêm điều kiện</span>
                                 </button>
                             </div>
-                            <div className="max-h-48 overflow-y-auto pr-1 space-y-2">
-                                {queryConfig.filters.map((filter, idx) => (
-                                    <div key={filter.id} className="flex flex-col md:flex-row gap-2 items-start md:items-center text-sm border-b md:border-none border-slate-100 pb-2 md:pb-0 bg-white p-2 rounded">
-                                        <div className="flex items-center gap-1">{idx > 0 ? (<select aria-label="Toán tử kết hợp" className="border border-slate-300 bg-slate-100 rounded px-1.5 py-2 text-xs font-bold w-20" value={filter.operator} onChange={(e) => updateFilter(filter.id, 'operator', e.target.value)}><option value="AND">VÀ</option><option value="OR">HOẶC</option></select>) : <span className="text-slate-500 font-mono text-xs w-20 text-center">Bắt đầu</span>}</div>
-                                        <button type="button" onClick={() => openColumnModal('filter', filter.id)} className="flex-1 w-full md:w-auto border border-slate-300 rounded px-3 py-2 cursor-pointer hover:border-blue-500 bg-white flex justify-between items-center text-left"><span className={`truncate ${!filter.column ? 'text-slate-500' : 'text-slate-800'}`}>{filter.column || "(Chọn cột)"}</span><ChevronDown size={14} className="text-slate-500 shrink-0" aria-hidden="true"/></button>
-                                        <select aria-label="Kiểu lọc" className="border border-slate-300 rounded px-2 py-2 w-full md:w-1/4" value={filter.condition} onChange={(e) => updateFilter(filter.id, 'condition', e.target.value)}><option value="contains">Chứa</option><option value="not_contains">Không chứa</option><option value="equals">Bằng tuyệt đối</option><option value="not_equals">Khác</option><option value="starts">Bắt đầu với</option><option value="greater">Lớn hơn/bằng (≥)</option><option value="gt">Lớn hơn (&gt;)</option><option value="less">Nhỏ hơn/bằng (≤)</option><option value="lt">Nhỏ hơn (&lt;)</option></select>
-                                        <div className="flex-1 w-full relative flex gap-1">
-                                            <input type="text" aria-label="Giá trị lọc" className="w-full border border-slate-300 rounded px-3 py-2 pr-8" placeholder="Giá trị..." value={filter.value} onChange={(e) => updateFilter(filter.id, 'value', e.target.value)} />
-                                            {filter.value && <button type="button" aria-label="Xóa giá trị lọc" onClick={() => updateFilter(filter.id, 'value', '')} className="absolute right-12 top-2.5 text-slate-500 hover:text-red-600"><X size={14}/></button>}
-                                            {filter.column && <button type="button" aria-label="Chọn giá trị từ danh sách cột" onClick={() => openSuggestionModal(filter.id)} className="p-2 border border-slate-300 rounded hover:bg-slate-50 text-blue-600" title="Chọn giá trị có sẵn từ cột"><List size={16}/></button>}
+                            <div className="max-h-72 overflow-y-auto pr-1 space-y-2">
+                                {queryConfig.filters.map((filter, idx) => {
+                                    const matchInfo = queryFilterDiagnostics[filter.id] || null;
+                                    const isNoValueCond = NO_VALUE_CONDITIONS.has(filter.condition);
+                                    const isMissingCol = Boolean(filter.column) && allColumns.length > 0 && !allColumns.includes(filter.column);
+                                    return (
+                                        <div key={filter.id} className="space-y-1">
+                                            <div className="flex flex-col md:flex-row gap-2 items-start md:items-center text-sm border-b md:border-none border-slate-100 pb-2 md:pb-0 bg-white p-2 rounded">
+                                                <div className="flex items-center gap-1">{idx > 0 ? (<select aria-label="Toán tử kết hợp" className="border border-slate-300 bg-slate-100 rounded px-1.5 py-2 text-xs font-bold w-20" value={filter.operator} onChange={(e) => updateFilter(filter.id, 'operator', e.target.value)}><option value="AND">VÀ</option><option value="OR">HOẶC</option></select>) : <span className="text-slate-500 font-mono text-xs w-20 text-center">Bắt đầu</span>}</div>
+                                                <button type="button" onClick={() => openColumnModal('filter', filter.id)} className={`flex-1 w-full md:w-auto border rounded px-3 py-2 cursor-pointer hover:border-blue-500 bg-white flex justify-between items-center text-left ${isMissingCol ? 'border-red-400' : 'border-slate-300'}`} title={isMissingCol ? 'Cột này không có trong Sheet hiện tại' : (filter.column || 'Chọn cột')}>
+                                                    <span className={`truncate ${!filter.column ? 'text-slate-500' : isMissingCol ? 'text-red-700 font-medium' : 'text-slate-800'}`}>{filter.column ? (isMissingCol ? `${filter.column} (thiếu cột)` : filter.column) : "(Chọn cột)"}</span>
+                                                    <ChevronDown size={14} className="text-slate-500 shrink-0" aria-hidden="true"/>
+                                                </button>
+                                                <select aria-label="Kiểu lọc" className="border border-slate-300 rounded px-2 py-2 w-full md:w-1/4" value={filter.condition} onChange={(e) => updateFilter(filter.id, 'condition', e.target.value)}><option value="contains">Chứa từ khóa</option><option value="not_contains">Không chứa</option><option value="equals">Bằng tuyệt đối (=)</option><option value="not_equals">Khác (≠)</option><option value="starts">Bắt đầu với</option><option value="is_empty">Trống (rỗng)</option><option value="is_not_empty">Không trống</option><option value="greater">Lớn hơn/bằng (≥)</option><option value="gt">Lớn hơn (&gt;)</option><option value="less">Nhỏ hơn/bằng (≤)</option><option value="lt">Nhỏ hơn (&lt;)</option></select>
+                                                <div className="flex-1 w-full relative flex gap-1">
+                                                    {isNoValueCond ? (
+                                                        <div className="w-full border border-dashed border-slate-300 bg-slate-100 rounded px-3 py-2 text-xs text-slate-500 italic">
+                                                            Không cần nhập giá trị
+                                                        </div>
+                                                    ) : (
+                                                        <>
+                                                            <input type="text" aria-label="Giá trị lọc" className="w-full border border-slate-300 rounded px-3 py-2 pr-8" placeholder="Giá trị..." value={filter.value} onChange={(e) => updateFilter(filter.id, 'value', e.target.value)} />
+                                                            {filter.value && <button type="button" aria-label="Xóa giá trị lọc" onClick={() => updateFilter(filter.id, 'value', '')} className="absolute right-12 top-2.5 text-slate-500 hover:text-red-600"><X size={14}/></button>}
+                                                            {filter.column && !isMissingCol && <button type="button" aria-label="Chọn giá trị từ danh sách cột" onClick={() => openSuggestionModal(filter.id)} className="p-2 border border-slate-300 rounded hover:bg-slate-50 text-blue-600" title="Chọn giá trị có sẵn từ cột"><List size={16}/></button>}
+                                                        </>
+                                                    )}
+                                                </div>
+                                                <button type="button" aria-label="Xóa điều kiện lọc" onClick={() => removeFilterCondition(filter.id)} className="text-red-500 hover:text-red-700 p-1.5 self-end md:self-center rounded hover:bg-red-50"><Trash2 size={16} /></button>
+                                            </div>
+                                            {matchInfo && (
+                                                matchInfo.invalidNumber ? (
+                                                    <div className="px-2.5 py-1.5 rounded bg-amber-50 border border-amber-200 text-[11px] text-amber-900 flex items-center gap-1.5">
+                                                        <AlertTriangle size={13} className="text-amber-600 shrink-0" aria-hidden="true" />
+                                                        <span>Giá trị &quot;{filter.value}&quot; không phải số hợp lệ để so sánh (VD: 2.5 hoặc 2,5).</span>
+                                                    </div>
+                                                ) : matchInfo.suggestExactSwitch ? (
+                                                    <div className="px-2.5 py-1.5 rounded bg-amber-50 border border-amber-200 text-[11px] text-amber-900 flex flex-wrap items-center justify-between gap-2">
+                                                        <div className="flex items-start gap-1.5 min-w-0">
+                                                            <AlertTriangle size={13} className="text-amber-600 shrink-0 mt-0.5" aria-hidden="true" />
+                                                            {matchInfo.suggestedCondition === 'not_equals' ? (
+                                                                <span>
+                                                                    Đang dùng <strong>Không chứa</strong> nên loại luôn{' '}
+                                                                    {matchInfo.excludedGroups.slice(0, 3).map((g) => `"${g.label}" (${g.count.toLocaleString('vi-VN')})`).join(', ')}
+                                                                    {matchInfo.excludedGroups.length > 3 ? ` +${matchInfo.excludedGroups.length - 3} nhóm` : ''} (loại {matchInfo.excludedTotal.toLocaleString('vi-VN')}, còn <strong>{matchInfo.matchedTotal.toLocaleString('vi-VN')} SV</strong>).
+                                                                </span>
+                                                            ) : (
+                                                                <span>
+                                                                    Đang dùng <strong>Chứa từ khóa</strong> nên gộp{' '}
+                                                                    {matchInfo.groups.slice(0, 3).map((g) => `"${g.label}" (${g.count.toLocaleString('vi-VN')})`).join(', ')}
+                                                                    {matchInfo.groups.length > 3 ? ` +${matchInfo.groups.length - 3} nhóm` : ''} = <strong>{matchInfo.matchedTotal.toLocaleString('vi-VN')} SV</strong>.
+                                                                </span>
+                                                            )}
+                                                        </div>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => updateFilter(filter.id, 'condition', matchInfo.suggestedCondition || 'equals')}
+                                                            className="shrink-0 px-2 py-0.5 bg-amber-600 hover:bg-amber-700 text-white rounded text-[11px] font-semibold transition-colors"
+                                                        >
+                                                            {matchInfo.suggestedCondition === 'not_equals' ? 'Chỉ loại đúng giá trị (≠)' : 'Chỉ lấy đúng giá trị (=)'}
+                                                        </button>
+                                                    </div>
+                                                ) : (
+                                                    <div className="px-2.5 py-1 rounded bg-slate-50 border border-slate-200 text-[11px] text-slate-600">
+                                                        {matchInfo.matchedTotal === 0 ? (
+                                                            <span>Khớp <strong>0</strong> SV trong dữ liệu gốc — kiểm tra lại giá trị hoặc bấm nút danh sách.</span>
+                                                        ) : (
+                                                            <span>
+                                                                Khớp <strong className="tabular-nums">{matchInfo.matchedTotal.toLocaleString('vi-VN')}</strong> SV:{' '}
+                                                                {matchInfo.groups.slice(0, 3).map((g) => `"${g.label}" (${g.count.toLocaleString('vi-VN')})`).join(', ')}
+                                                                {matchInfo.groups.length > 3 ? ` +${matchInfo.groups.length - 3} nhóm` : ''}
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                )
+                                            )}
                                         </div>
-                                        <button type="button" aria-label="Xóa điều kiện lọc" onClick={() => removeFilterCondition(filter.id)} className="text-red-500 hover:text-red-700 p-1.5 self-end md:self-center rounded hover:bg-red-50"><Trash2 size={16} /></button>
-                                    </div>
-                                ))}
+                                    );
+                                })}
                             </div>
                             {(() => {
                                 const queryLogicSummary = formatConditionLogicSummary(queryConfig.filters, KPI_OPERATOR_LABELS);
                                 if (!queryLogicSummary) return null;
+                                const showWarn = queryLogicSummary.hasMixedOperators || queryLogicSummary.sameColumnAndConflict;
                                 return (
-                                    <div className={`px-2.5 py-1.5 rounded border text-[11px] ${queryLogicSummary.hasMixedOperators ? 'bg-amber-50 border-amber-200 text-amber-800' : 'bg-slate-50 border-slate-200 text-slate-600'}`}>
+                                    <div className={`px-2.5 py-1.5 rounded border text-[11px] ${showWarn ? 'bg-amber-50 border-amber-200 text-amber-800' : 'bg-slate-50 border-slate-200 text-slate-600'}`}>
                                         <div><strong>Thứ tự gộp:</strong> {queryLogicSummary.expr}</div>
+                                        {queryLogicSummary.sameColumnAndConflict && (
+                                            <div className="text-[10px] text-amber-800 font-medium mt-0.5">
+                                                Cảnh báo: Nhiều dòng cùng cột &quot;{queryLogicSummary.sameColumnAndConflict}&quot; đang nối bằng VÀ có điều kiện mâu thuẫn (ra 0 SV). Hãy đổi thành HOẶC hoặc chỉnh lại tiêu chí.
+                                            </div>
+                                        )}
                                         {queryLogicSummary.hasMixedOperators && (
                                             <div className="text-[10px] text-amber-700 mt-0.5">
                                                 Lưu ý: khi dùng chung VÀ và HOẶC, điều kiện được gộp lần lượt từ trên xuống. Để chọn nhiều giá trị cùng một cột, nên gộp trong 1 dòng bằng dấu phẩy hoặc nút danh sách.
@@ -1533,7 +1721,16 @@ const Dashboard = ({ user, config, onLogout, onChangeSource, onRenewUser }) => {
                         </div>
                     </div>
 
-                    <div className="lg:col-span-3 border-l border-slate-100 lg:pl-4 flex flex-col justify-end pb-1">
+                    <div className="lg:col-span-3 border-l border-slate-100 lg:pl-4 flex flex-col justify-end gap-2 pb-1">
+                        {queryPreviewSummary && (
+                            <div className={`px-3 py-2 rounded-lg border text-xs flex items-center justify-between gap-2 ${queryPreviewSummary.isFiltered && queryPreviewSummary.matchedCount === 0 ? 'bg-amber-50 border-amber-200 text-amber-900' : 'bg-slate-50 border-slate-200 text-slate-700'}`}>
+                                <span className="font-medium">Dự kiến kết quả:</span>
+                                <span className="font-bold text-blue-900 tabular-nums">
+                                    {queryPreviewSummary.matchedCount.toLocaleString('vi-VN')} / {queryPreviewSummary.totalCount.toLocaleString('vi-VN')} SV
+                                    {queryPreviewSummary.blankCount > 0 ? ` (+${queryPreviewSummary.blankCount} không khớp)` : ''}
+                                </span>
+                            </div>
+                        )}
                         <button onClick={runQuery} disabled={loading} className="w-full py-3 bg-blue-900 hover:bg-blue-800 disabled:bg-slate-300 text-white rounded-lg shadow-md font-bold flex items-center justify-center gap-2 transition-transform active:scale-95">
                             {loading ? <RefreshCw className="animate-spin" /> : <Play size={20} fill="currentColor" />} {loading ? 'ĐANG TẢI...' : 'CHẠY TRUY VẤN'} <span className="text-[10px] opacity-60 ml-1 font-normal hidden md:inline">(Cmd/Ctrl + Enter)</span>
                         </button>
@@ -1654,13 +1851,17 @@ const Dashboard = ({ user, config, onLogout, onChangeSource, onRenewUser }) => {
                                         <option value="all">Tất cả</option>
                                     </select>
                                     <span className="text-xs text-slate-600 ml-2 tabular-nums">
-                                        {itemsPerPage !== 'all' ? `${(currentPage - 1) * itemsPerPage + 1} - ${Math.min(currentPage * itemsPerPage, sortedData.length)} / ${sortedData.length}` : `Toàn bộ ${sortedData.length} dòng`}
+                                        {sortedData.length === 0
+                                            ? '0 dòng'
+                                            : itemsPerPage !== 'all'
+                                                ? `${((currentPage - 1) * itemsPerPage + 1).toLocaleString('vi-VN')} - ${Math.min(currentPage * itemsPerPage, sortedData.length).toLocaleString('vi-VN')} / ${sortedData.length.toLocaleString('vi-VN')}`
+                                                : `Toàn bộ ${sortedData.length.toLocaleString('vi-VN')} dòng`}
                                     </span>
                                 </div>
                                 {itemsPerPage !== 'all' && (
                                     <div className="flex gap-1.5">
-                                        <button aria-label="Trang trước" disabled={currentPage === 1} onClick={() => setCurrentPage(p => p - 1)} className="p-1.5 rounded hover:bg-slate-100 disabled:opacity-50"><ArrowLeft size={16}/></button>
-                                        <button aria-label="Trang tiếp theo" disabled={currentPage === totalPages} onClick={() => setCurrentPage(p => p + 1)} className="p-1.5 rounded hover:bg-slate-100 disabled:opacity-50"><ArrowRight size={16}/></button>
+                                        <button aria-label="Trang trước" disabled={currentPage <= 1} onClick={() => setCurrentPage(p => Math.max(1, p - 1))} className="p-1.5 rounded hover:bg-slate-100 disabled:opacity-50"><ArrowLeft size={16}/></button>
+                                        <button aria-label="Trang tiếp theo" disabled={currentPage >= totalPages} onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))} className="p-1.5 rounded hover:bg-slate-100 disabled:opacity-50"><ArrowRight size={16}/></button>
                                     </div>
                                 )}
                             </div>
@@ -1700,7 +1901,7 @@ const Dashboard = ({ user, config, onLogout, onChangeSource, onRenewUser }) => {
       </main>
       
       <ColumnSelectorModal isOpen={isModalOpen} onClose={() => setIsModalOpen(false)} columns={allColumns} onSelect={handleColumnSelect} />
-      <MultiValueSelectModal isOpen={!!activeSuggestionFilter} onClose={() => setActiveSuggestionFilter(null)} options={suggestionOptions} initialValue={suggestionInitialValue} currentCondition={activeFilterObj?.condition} onSave={handleSuggestionSave} title="Chọn giá trị từ cột" />
+      <MultiValueSelectModal isOpen={!!activeSuggestionFilter} onClose={() => setActiveSuggestionFilter(null)} options={suggestionData.options} optionCounts={suggestionData.counts} initialValue={suggestionInitialValue} currentCondition={activeFilterObj?.condition} onSave={handleSuggestionSave} title="Chọn giá trị từ cột" />
       <AdvancedSortModal isOpen={isSortModalOpen} onClose={() => setIsSortModalOpen(false)} columns={allColumns} sortRules={sortRules} onApply={setSortRules} />
       <SavePresetModal
           isOpen={!!saveModalContext}

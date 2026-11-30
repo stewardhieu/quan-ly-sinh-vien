@@ -7,11 +7,21 @@ import {
 import {
     Table as TableIcon, FileSpreadsheet, Check, List, X, Plus, Trash2, ChevronDown,
     GripVertical, ArrowLeft, ArrowRight, BarChart3, ArrowUp, ArrowDown, Split, Pencil,
-    Bookmark, BookmarkPlus, Pin, CopyPlus, Maximize2, Minimize2, LayoutGrid, FolderPlus
+    Bookmark, BookmarkPlus, Pin, CopyPlus, Maximize2, Minimize2, LayoutGrid, FolderPlus, AlertTriangle
 } from 'lucide-react';
 import { DEFAULT_KPI_LAYOUT, DEFAULT_CHART_LAYOUT } from '../presetStorage';
 import { summarizePreset } from './PresetModals';
-import { filterRowsByConditions, formatConditionLogicSummary } from '../filterUtils';
+import {
+    filterRowsByConditions,
+    formatConditionLogicSummary,
+    inspectConditionMatchGroups,
+    buildColumnOptionsWithCounts,
+    parseStrictNumber,
+    normalizeTextKey,
+    stripInvisibleChars,
+    isConditionActive,
+    NO_VALUE_CONDITIONS
+} from '../filterUtils';
 import { MultiValueSelectModal } from './QueryModals';
 import { useDialogFocus } from './DialogShell';
 
@@ -208,17 +218,55 @@ const ChartCard = ({
 
     const processed = useMemo(() => {
         const validData = data.filter((d) => !d._isBlank);
-        const segments = segmentBy ? [...new Set(validData.map((r) => r[segmentBy] || 'N/A'))].sort() : ['count'];
+        const buildCanonicalResolver = (colName) => {
+            const countsByKey = new Map();
+            for (const row of validData) {
+                const clean = stripInvisibleChars(row[colName]).normalize('NFC').trim().replace(/\s+/g, ' ');
+                if (!clean) continue;
+                const key = normalizeTextKey(clean);
+                let entry = countsByKey.get(key);
+                if (!entry) {
+                    entry = new Map();
+                    countsByKey.set(key, entry);
+                }
+                entry.set(clean, (entry.get(clean) || 0) + 1);
+            }
+            const canonical = new Map();
+            for (const [key, variants] of countsByKey.entries()) {
+                let bestLabel = '';
+                let bestCount = -1;
+                for (const [label, count] of variants.entries()) {
+                    if (count > bestCount) {
+                        bestCount = count;
+                        bestLabel = label;
+                    }
+                }
+                canonical.set(key, bestLabel);
+            }
+            return (rawVal) => {
+                const clean = stripInvisibleChars(rawVal).normalize('NFC').trim().replace(/\s+/g, ' ');
+                if (!clean) return 'N/A';
+                return canonical.get(normalizeTextKey(clean)) || clean;
+            };
+        };
+
+        const resolveX = buildCanonicalResolver(xAxis);
+        const resolveSeg = segmentBy ? buildCanonicalResolver(segmentBy) : null;
+        const segments = segmentBy
+            ? [...new Set(validData.map((r) => resolveSeg(r[segmentBy])))].sort((a, b) =>
+                String(a).localeCompare(String(b), 'vi', { numeric: true })
+            )
+            : ['count'];
         const segmentTotals = {};
         segments.forEach((seg) => { segmentTotals[seg] = 0; });
 
         const grouped = validData.reduce((acc, row) => {
-            const xVal = row[xAxis] || 'N/A';
+            const xVal = resolveX(row[xAxis]);
             if (!acc[xVal]) {
                 acc[xVal] = { name: xVal, _total: 0 };
                 segments.forEach((seg) => { acc[xVal][seg] = 0; });
             }
-            const segKey = segmentBy ? (row[segmentBy] || 'N/A') : 'count';
+            const segKey = segmentBy ? resolveSeg(row[segmentBy]) : 'count';
             acc[xVal][segKey] += 1;
             acc[xVal]._total += 1;
             segmentTotals[segKey] = (segmentTotals[segKey] || 0) + 1;
@@ -970,11 +1018,52 @@ const getKPIEffectiveConditions = (kpiConfig, fallbackColumn = '') => {
 };
 
 export const evaluateKPIRows = (validData, kpiConfig) => {
-    const activeConds = getKPIEffectiveConditions(kpiConfig).filter(
-        (c) => c.column && String(c.value ?? '').trim() !== ''
-    );
+    const activeConds = getKPIEffectiveConditions(kpiConfig).filter(isConditionActive);
     if (activeConds.length === 0) return validData;
     return filterRowsByConditions(validData, activeConds);
+};
+
+export const computeKPIResult = (data, config) => {
+    if (!data || !data.length) return { value: '0', suffix: '', extra: '' };
+
+    const validData = data.filter((d) => !d._isBlank);
+    const { column, operation } = config || {};
+    const matchedRows = evaluateKPIRows(validData, config || {});
+
+    if (operation === 'avg' || operation === 'sum') {
+        const nums = matchedRows
+            .map((r) => parseStrictNumber(r[column]))
+            .filter((n) => !Number.isNaN(n));
+        const sum = nums.reduce((a, b) => a + b, 0);
+        if (operation === 'sum') {
+            return {
+                value: Number.isInteger(sum) ? sum.toLocaleString('vi-VN') : sum.toLocaleString('vi-VN', { maximumFractionDigits: 2 }),
+                suffix: '',
+                extra: `${nums.length.toLocaleString('vi-VN')} dòng`
+            };
+        }
+        const avg = nums.length ? sum / nums.length : 0;
+        return {
+            value: avg.toLocaleString('vi-VN', { minimumFractionDigits: 0, maximumFractionDigits: 2 }),
+            suffix: '',
+            extra: `${nums.length.toLocaleString('vi-VN')} dòng`
+        };
+    }
+
+    if (operation === 'percent_match') {
+        const pct = validData.length ? ((matchedRows.length / validData.length) * 100).toFixed(1) : '0.0';
+        return {
+            value: pct.replace('.', ','),
+            suffix: '%',
+            extra: `${matchedRows.length.toLocaleString('vi-VN')} / ${validData.length.toLocaleString('vi-VN')} SV`
+        };
+    }
+
+    return {
+        value: matchedRows.length.toLocaleString('vi-VN'),
+        suffix: 'SV',
+        extra: ''
+    };
 };
 
 export const KPI_OPERATOR_LABELS = {
@@ -983,6 +1072,8 @@ export const KPI_OPERATOR_LABELS = {
     equals: '=',
     not_equals: '≠',
     starts: 'bắt đầu',
+    is_empty: 'trống',
+    is_not_empty: 'không trống',
     greater: '≥',
     less: '≤',
     lt: '<',
@@ -1037,53 +1128,10 @@ const KPIWidget = ({
     const densityCls = KPI_DENSITY_STYLES[density] || KPI_DENSITY_STYLES.normal;
     const spanCls = getKpiSpanClass(config.span, gridColumns);
 
-    const result = useMemo(() => {
-        if (!data || !data.length) return { value: '0', suffix: '', extra: '' };
-
-        const validData = data.filter((d) => !d._isBlank);
-        const { column, operation } = config;
-        const matchedRows = evaluateKPIRows(validData, config);
-
-        if (operation === 'avg' || operation === 'sum') {
-            const nums = matchedRows
-                .map((r) => parseFloat(String(r[column] ?? '').replace(',', '.')))
-                .filter((n) => !Number.isNaN(n));
-            const sum = nums.reduce((a, b) => a + b, 0);
-            if (operation === 'sum') {
-                return {
-                    value: Number.isInteger(sum) ? sum.toLocaleString('vi-VN') : sum.toLocaleString('vi-VN', { maximumFractionDigits: 2 }),
-                    suffix: '',
-                    extra: `${nums.length.toLocaleString('vi-VN')} dòng`
-                };
-            }
-            const avg = nums.length ? sum / nums.length : 0;
-            return {
-                value: avg.toLocaleString('vi-VN', { minimumFractionDigits: 0, maximumFractionDigits: 2 }),
-                suffix: '',
-                extra: `${nums.length.toLocaleString('vi-VN')} dòng`
-            };
-        }
-
-        if (operation === 'percent_match') {
-            const pct = validData.length ? ((matchedRows.length / validData.length) * 100).toFixed(1) : '0.0';
-            return {
-                value: pct.replace('.', ','),
-                suffix: '%',
-                extra: `${matchedRows.length.toLocaleString('vi-VN')} / ${validData.length.toLocaleString('vi-VN')} SV`
-            };
-        }
-
-        return {
-            value: matchedRows.length.toLocaleString('vi-VN'),
-            suffix: 'SV',
-            extra: ''
-        };
-    }, [data, config]);
+    const result = useMemo(() => computeKPIResult(data, config), [data, config]);
 
     const summaryText = useMemo(() => {
-        const activeConds = getKPIEffectiveConditions(config).filter(
-            (c) => c.column && String(c.value ?? '').trim() !== ''
-        );
+        const activeConds = getKPIEffectiveConditions(config).filter(isConditionActive);
         const opPrefix = config.operation === 'avg' ? `TB ${config.column}` : config.operation === 'sum' ? `Tổng ${config.column}` : '';
         if (activeConds.length === 0) {
             return opPrefix || (config.column ? `${config.column} (Tất cả)` : 'Toàn bộ dữ liệu');
@@ -1092,6 +1140,9 @@ const KPIWidget = ({
             .map((c, idx) => {
                 const joiner = idx > 0 ? (c.operator === 'AND' ? ' VÀ ' : ' HOẶC ') : '';
                 const opSym = KPI_OPERATOR_LABELS[c.condition] || '';
+                if (NO_VALUE_CONDITIONS.has(c.condition)) {
+                    return `${joiner}${c.column} ${opSym}`;
+                }
                 return `${joiner}${c.column} ${opSym} "${c.value}"`;
             })
             .join('');
@@ -1443,12 +1494,26 @@ export const SuperAnalytics = ({
         [kpiForm.conditions, kpiSuggestionCondId]
     );
 
-    const kpiSuggestionOptions = useMemo(() => {
-        if (!activeKPISuggestionCond?.column || !data?.length) return [];
-        return [...new Set(data.filter((r) => !r._isBlank).map((r) => r[activeKPISuggestionCond.column]))]
-            .filter((v) => v !== undefined && v !== null && String(v).trim() !== '')
-            .sort((a, b) => String(a).localeCompare(String(b), 'vi', { numeric: true }));
-    }, [activeKPISuggestionCond?.column, data]);
+    const kpiSuggestionData = useMemo(
+        () => buildColumnOptionsWithCounts(data, activeKPISuggestionCond?.column),
+        [activeKPISuggestionCond?.column, data]
+    );
+
+    const kpiConditionDiagnostics = useMemo(() => {
+        if (!isKPIModalOpen || !data?.length) return {};
+        const out = {};
+        for (const cond of kpiForm.conditions || []) {
+            if (isConditionActive(cond)) {
+                out[cond.id] = inspectConditionMatchGroups(data, cond);
+            }
+        }
+        return out;
+    }, [isKPIModalOpen, data, kpiForm.conditions]);
+
+    const kpiFormPreview = useMemo(() => {
+        if (!isKPIModalOpen || !data?.length) return null;
+        return computeKPIResult(data, kpiForm);
+    }, [isKPIModalOpen, data, kpiForm.column, kpiForm.operation, kpiForm.conditions]);
 
     if (!hasData) return <div className="p-10 text-center text-slate-500">Chưa có dữ liệu. Vui lòng chạy truy vấn.</div>;
 
@@ -2337,6 +2402,9 @@ export const SuperAnalytics = ({
                                         value={kpiForm.column}
                                         onChange={(e) => setKpiForm({ ...kpiForm, column: e.target.value })}
                                     >
+                                        {kpiForm.column && !cols.includes(kpiForm.column) && (
+                                            <option value={kpiForm.column}>{kpiForm.column} (không có trong bảng này)</option>
+                                        )}
                                         {cols.map((c) => <option key={c} value={c}>{c}</option>)}
                                     </select>
                                 </div>
@@ -2408,89 +2476,162 @@ export const SuperAnalytics = ({
                                             Không có tiêu chí lọc — KPI sẽ tính trên toàn bộ dữ liệu hiện tại.
                                         </div>
                                     ) : (
-                                        kpiForm.conditions.map((cond, idx) => (
-                                            <div key={cond.id} className="p-2.5 bg-slate-50 border border-slate-200 rounded-lg flex flex-col sm:flex-row gap-2 items-stretch sm:items-center">
-                                                <div className="w-[78px] shrink-0">
-                                                    {idx > 0 ? (
+                                        kpiForm.conditions.map((cond, idx) => {
+                                            const matchInfo = kpiConditionDiagnostics[cond.id] || null;
+                                            const isNoValueCond = NO_VALUE_CONDITIONS.has(cond.condition);
+                                            const isMissingCol = Boolean(cond.column) && cols.length > 0 && !cols.includes(cond.column);
+                                            return (
+                                                <div key={cond.id} className="space-y-1">
+                                                    <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-lg flex flex-col sm:flex-row gap-2 items-stretch sm:items-center">
+                                                        <div className="w-[78px] shrink-0">
+                                                            {idx > 0 ? (
+                                                                <select
+                                                                    aria-label="Toán tử kết hợp điều kiện"
+                                                                    value={cond.operator || 'OR'}
+                                                                    onChange={(e) => updateKPICondition(cond.id, 'operator', e.target.value)}
+                                                                    className="w-full border border-slate-300 bg-white rounded px-1.5 py-1.5 text-xs font-bold text-blue-900"
+                                                                >
+                                                                    <option value="OR">HOẶC</option>
+                                                                    <option value="AND">VÀ</option>
+                                                                </select>
+                                                            ) : (
+                                                                <span className="block text-center text-[11px] font-mono text-slate-500">Nếu</span>
+                                                            )}
+                                                        </div>
+
                                                         <select
-                                                            aria-label="Toán tử kết hợp điều kiện"
-                                                            value={cond.operator || 'OR'}
-                                                            onChange={(e) => updateKPICondition(cond.id, 'operator', e.target.value)}
-                                                            className="w-full border border-slate-300 bg-white rounded px-1.5 py-1.5 text-xs font-bold text-blue-900"
+                                                            aria-label="Cột điều kiện"
+                                                            className={`sm:w-32 border rounded px-2 py-1.5 text-xs bg-white ${isMissingCol ? 'border-red-400 text-red-700' : 'border-slate-300'}`}
+                                                            value={cond.column}
+                                                            onChange={(e) => updateKPICondition(cond.id, 'column', e.target.value)}
                                                         >
-                                                            <option value="OR">HOẶC</option>
-                                                            <option value="AND">VÀ</option>
+                                                            {isMissingCol && (
+                                                                <option value={cond.column}>{cond.column} (không có trong bảng này)</option>
+                                                            )}
+                                                            {cols.map((c) => <option key={c} value={c}>{c}</option>)}
                                                         </select>
-                                                    ) : (
-                                                        <span className="block text-center text-[11px] font-mono text-slate-500">Nếu</span>
+
+                                                        <select
+                                                            aria-label="Kiểu so sánh"
+                                                            className="sm:w-36 border border-slate-300 rounded px-2 py-1.5 text-xs bg-white"
+                                                            value={cond.condition}
+                                                            onChange={(e) => updateKPICondition(cond.id, 'condition', e.target.value)}
+                                                        >
+                                                            <option value="contains">Chứa từ khóa</option>
+                                                            <option value="equals">Bằng tuyệt đối (=)</option>
+                                                            <option value="not_contains">Không chứa</option>
+                                                            <option value="not_equals">Khác (≠)</option>
+                                                            <option value="starts">Bắt đầu với</option>
+                                                            <option value="is_empty">Trống (rỗng)</option>
+                                                            <option value="is_not_empty">Không trống</option>
+                                                            <option value="lt">Nhỏ hơn (&lt;)</option>
+                                                            <option value="lte">Nhỏ hơn/bằng (≤)</option>
+                                                            <option value="gt">Lớn hơn (&gt;)</option>
+                                                            <option value="gte">Lớn hơn/bằng (≥)</option>
+                                                        </select>
+
+                                                        <div className="flex-1 flex gap-1 min-w-[140px]">
+                                                            {isNoValueCond ? (
+                                                                <div className="flex-1 px-2.5 py-1.5 rounded border border-dashed border-slate-300 bg-slate-100 text-[11px] text-slate-500 italic">
+                                                                    Không cần nhập giá trị
+                                                                </div>
+                                                            ) : (
+                                                                <>
+                                                                    <input
+                                                                        type="text"
+                                                                        aria-label="Giá trị tiêu chí"
+                                                                        className="flex-1 min-w-0 border border-slate-300 rounded px-2.5 py-1.5 text-xs bg-white focus:ring-2 focus:ring-blue-500 outline-none"
+                                                                        placeholder="VD: Buộc thôi học, Thôi học"
+                                                                        value={cond.value}
+                                                                        onChange={(e) => updateKPICondition(cond.id, 'value', e.target.value)}
+                                                                    />
+                                                                    <button
+                                                                        type="button"
+                                                                        aria-label="Chọn giá trị từ danh sách cột"
+                                                                        onClick={() => setKpiSuggestionCondId(cond.id)}
+                                                                        className="p-1.5 border border-slate-300 rounded bg-white hover:bg-blue-50 text-blue-700 shrink-0"
+                                                                        title="Chọn nhiều giá trị có sẵn từ cột"
+                                                                    >
+                                                                        <List size={14} aria-hidden="true" />
+                                                                    </button>
+                                                                </>
+                                                            )}
+                                                        </div>
+
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => removeKPICondition(cond.id)}
+                                                            aria-label="Xóa tiêu chí"
+                                                            className="p-1.5 text-slate-500 hover:text-red-600 self-end sm:self-center shrink-0"
+                                                            title="Xóa tiêu chí này"
+                                                        >
+                                                            <Trash2 size={14} aria-hidden="true" />
+                                                        </button>
+                                                    </div>
+
+                                                    {matchInfo && (
+                                                        matchInfo.invalidNumber ? (
+                                                            <div className="px-2.5 py-1.5 rounded bg-amber-50 border border-amber-200 text-[11px] text-amber-900 flex items-center gap-1.5">
+                                                                <AlertTriangle size={13} className="text-amber-600 shrink-0" aria-hidden="true" />
+                                                                <span>Giá trị &quot;{cond.value}&quot; không phải số hợp lệ để so sánh (VD: 2.5 hoặc 2,5).</span>
+                                                            </div>
+                                                        ) : matchInfo.suggestExactSwitch ? (
+                                                            <div className="px-2.5 py-1.5 rounded bg-amber-50 border border-amber-200 text-[11px] text-amber-900 flex flex-wrap items-center justify-between gap-2">
+                                                                <div className="flex items-start gap-1.5 min-w-0">
+                                                                    <AlertTriangle size={13} className="text-amber-600 shrink-0 mt-0.5" aria-hidden="true" />
+                                                                    {matchInfo.suggestedCondition === 'not_equals' ? (
+                                                                        <span>
+                                                                            Đang dùng <strong>Không chứa</strong> nên loại luôn{' '}
+                                                                            {matchInfo.excludedGroups.slice(0, 3).map((g) => `"${g.label}" (${g.count.toLocaleString('vi-VN')})`).join(', ')}
+                                                                            {matchInfo.excludedGroups.length > 3 ? ` +${matchInfo.excludedGroups.length - 3} nhóm` : ''} (loại {matchInfo.excludedTotal.toLocaleString('vi-VN')}, còn <strong>{matchInfo.matchedTotal.toLocaleString('vi-VN')} SV</strong>).
+                                                                        </span>
+                                                                    ) : (
+                                                                        <span>
+                                                                            Đang dùng <strong>Chứa từ khóa</strong> nên gộp{' '}
+                                                                            {matchInfo.groups.slice(0, 3).map((g) => `"${g.label}" (${g.count.toLocaleString('vi-VN')})`).join(', ')}
+                                                                            {matchInfo.groups.length > 3 ? ` +${matchInfo.groups.length - 3} nhóm` : ''} = <strong>{matchInfo.matchedTotal.toLocaleString('vi-VN')} SV</strong>.
+                                                                        </span>
+                                                                    )}
+                                                                </div>
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => updateKPICondition(cond.id, 'condition', matchInfo.suggestedCondition || 'equals')}
+                                                                    className="shrink-0 px-2 py-0.5 bg-amber-600 hover:bg-amber-700 text-white rounded text-[11px] font-semibold transition-colors"
+                                                                >
+                                                                    {matchInfo.suggestedCondition === 'not_equals' ? 'Chỉ loại đúng giá trị (≠)' : 'Chỉ lấy đúng giá trị (=)'}
+                                                                </button>
+                                                            </div>
+                                                        ) : (
+                                                            <div className="px-2.5 py-1 rounded bg-slate-50 border border-slate-200 text-[11px] text-slate-600">
+                                                                {matchInfo.matchedTotal === 0 ? (
+                                                                    <span>Khớp <strong>0</strong> SV — kiểm tra lại giá trị hoặc bấm nút danh sách để chọn.</span>
+                                                                ) : (
+                                                                    <span>
+                                                                        Khớp <strong className="tabular-nums">{matchInfo.matchedTotal.toLocaleString('vi-VN')}</strong> SV:{' '}
+                                                                        {matchInfo.groups.slice(0, 3).map((g) => `"${g.label}" (${g.count.toLocaleString('vi-VN')})`).join(', ')}
+                                                                        {matchInfo.groups.length > 3 ? ` +${matchInfo.groups.length - 3} nhóm` : ''}
+                                                                    </span>
+                                                                )}
+                                                            </div>
+                                                        )
                                                     )}
                                                 </div>
-
-                                                <select
-                                                    aria-label="Cột điều kiện"
-                                                    className="sm:w-32 border border-slate-300 rounded px-2 py-1.5 text-xs bg-white"
-                                                    value={cond.column}
-                                                    onChange={(e) => updateKPICondition(cond.id, 'column', e.target.value)}
-                                                >
-                                                    {cols.map((c) => <option key={c} value={c}>{c}</option>)}
-                                                </select>
-
-                                                <select
-                                                    aria-label="Kiểu so sánh"
-                                                    className="sm:w-32 border border-slate-300 rounded px-2 py-1.5 text-xs bg-white"
-                                                    value={cond.condition}
-                                                    onChange={(e) => updateKPICondition(cond.id, 'condition', e.target.value)}
-                                                >
-                                                    <option value="contains">Chứa</option>
-                                                    <option value="equals">Bằng tuyệt đối</option>
-                                                    <option value="not_contains">Không chứa</option>
-                                                    <option value="not_equals">Khác</option>
-                                                    <option value="starts">Bắt đầu với</option>
-                                                    <option value="lt">Nhỏ hơn (&lt;)</option>
-                                                    <option value="lte">Nhỏ hơn/bằng (≤)</option>
-                                                    <option value="gt">Lớn hơn (&gt;)</option>
-                                                    <option value="gte">Lớn hơn/bằng (≥)</option>
-                                                </select>
-
-                                                <div className="flex-1 flex gap-1 min-w-[140px]">
-                                                    <input
-                                                        type="text"
-                                                        aria-label="Giá trị tiêu chí"
-                                                        className="flex-1 min-w-0 border border-slate-300 rounded px-2.5 py-1.5 text-xs bg-white focus:ring-2 focus:ring-blue-500 outline-none"
-                                                        placeholder="VD: Buộc thôi học, Thôi học"
-                                                        value={cond.value}
-                                                        onChange={(e) => updateKPICondition(cond.id, 'value', e.target.value)}
-                                                    />
-                                                    <button
-                                                        type="button"
-                                                        aria-label="Chọn giá trị từ danh sách cột"
-                                                        onClick={() => setKpiSuggestionCondId(cond.id)}
-                                                        className="p-1.5 border border-slate-300 rounded bg-white hover:bg-blue-50 text-blue-700 shrink-0"
-                                                        title="Chọn nhiều giá trị có sẵn từ cột"
-                                                    >
-                                                        <List size={14} aria-hidden="true" />
-                                                    </button>
-                                                </div>
-
-                                                <button
-                                                    type="button"
-                                                    onClick={() => removeKPICondition(cond.id)}
-                                                    aria-label="Xóa tiêu chí"
-                                                    className="p-1.5 text-slate-500 hover:text-red-600 self-end sm:self-center shrink-0"
-                                                    title="Xóa tiêu chí này"
-                                                >
-                                                    <Trash2 size={14} aria-hidden="true" />
-                                                </button>
-                                            </div>
-                                        ))
+                                            );
+                                        })
                                     )}
                                 </div>
                                 {(() => {
                                     const kpiLogicSummary = formatConditionLogicSummary(kpiForm.conditions, KPI_OPERATOR_LABELS);
                                     if (!kpiLogicSummary) return null;
+                                    const showWarn = kpiLogicSummary.hasMixedOperators || kpiLogicSummary.sameColumnAndConflict;
                                     return (
-                                        <div className={`px-2.5 py-1.5 rounded border text-[11px] ${kpiLogicSummary.hasMixedOperators ? 'bg-amber-50 border-amber-200 text-amber-800' : 'bg-slate-50 border-slate-200 text-slate-600'}`}>
+                                        <div className={`px-2.5 py-1.5 rounded border text-[11px] ${showWarn ? 'bg-amber-50 border-amber-200 text-amber-800' : 'bg-slate-50 border-slate-200 text-slate-600'}`}>
                                             <div><strong>Thứ tự gộp:</strong> {kpiLogicSummary.expr}</div>
+                                            {kpiLogicSummary.sameColumnAndConflict && (
+                                                <div className="text-[10px] text-amber-800 font-medium mt-0.5">
+                                                    Cảnh báo: Nhiều dòng cùng cột &quot;{kpiLogicSummary.sameColumnAndConflict}&quot; đang nối bằng VÀ có điều kiện mâu thuẫn (ra 0 SV). Hãy đổi thành HOẶC hoặc chỉnh lại tiêu chí.
+                                                </div>
+                                            )}
                                             {kpiLogicSummary.hasMixedOperators && (
                                                 <div className="text-[10px] text-amber-700 mt-0.5">
                                                     Lưu ý: điều kiện VÀ/HOẶC được gộp lần lượt từ trên xuống. Để lọc nhiều giá trị trong cùng một cột, nên gộp vào cùng 1 dòng.
@@ -2499,6 +2640,15 @@ export const SuperAnalytics = ({
                                         </div>
                                     );
                                 })()}
+                                {kpiFormPreview && (
+                                    <div className="px-3 py-2 rounded-lg bg-blue-50/80 border border-blue-200 flex items-center justify-between gap-3">
+                                        <span className="text-[11px] font-semibold text-blue-900">Xem trước kết quả KPI:</span>
+                                        <span className="text-sm font-black text-blue-900 tabular-nums">
+                                            {kpiFormPreview.value}{kpiFormPreview.suffix ? ` ${kpiFormPreview.suffix}` : ''}
+                                            {kpiFormPreview.extra ? <span className="text-[11px] font-medium text-blue-700 ml-1.5">({kpiFormPreview.extra})</span> : null}
+                                        </span>
+                                    </div>
+                                )}
                             </div>
 
                             <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
@@ -2524,16 +2674,22 @@ export const SuperAnalytics = ({
             <MultiValueSelectModal
                 isOpen={!!kpiSuggestionCondId}
                 onClose={() => setKpiSuggestionCondId(null)}
-                options={kpiSuggestionOptions}
+                options={kpiSuggestionData.options}
+                optionCounts={kpiSuggestionData.counts}
                 initialValue={activeKPISuggestionCond?.value || ''}
                 currentCondition={activeKPISuggestionCond?.condition}
-                onSave={(valStr, shouldSwitchToEquals) => {
+                onSave={(valStr, suggestedCond) => {
                     if (kpiSuggestionCondId) {
+                        const nextCondition = typeof suggestedCond === 'string'
+                            ? suggestedCond
+                            : suggestedCond
+                                ? 'equals'
+                                : null;
                         setKpiForm((prev) => ({
                             ...prev,
                             conditions: prev.conditions.map((c) =>
                                 c.id === kpiSuggestionCondId
-                                    ? { ...c, value: valStr, ...(shouldSwitchToEquals ? { condition: 'equals' } : {}) }
+                                    ? { ...c, value: valStr, ...(nextCondition ? { condition: nextCondition } : {}) }
                                     : c
                             )
                         }));

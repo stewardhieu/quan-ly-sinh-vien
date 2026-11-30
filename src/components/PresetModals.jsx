@@ -6,6 +6,7 @@ import {
     Filter, BarChart3, LayoutTemplate, AlertCircle, Save
 } from 'lucide-react';
 import { DEFAULT_PRESET_GROUPS, formatDateTimeVN } from '../presetStorage';
+import { checkSmartMatch, isConditionActive } from '../filterUtils';
 import { useDialogFocus } from './DialogShell';
 
 const KIND_META = {
@@ -48,7 +49,7 @@ export const summarizePreset = (preset) => {
 
     const parts = [];
     const colCount = p.queryConfig?.selectedCols?.length || 0;
-    const activeFilters = (p.queryConfig?.filters || []).filter((f) => f.column && f.value).length;
+    const activeFilters = (p.queryConfig?.filters || []).filter(isConditionActive).length;
     const hasBulk = Boolean(p.queryConfig?.bulkFilter?.values?.trim() && p.queryConfig?.bulkFilter?.column);
 
     if (colCount > 0) parts.push(`${colCount} cột`);
@@ -516,13 +517,13 @@ export const SavedLibraryModal = ({
     }, [groupStats, groupFilter]);
 
     const filteredPresets = useMemo(() => {
-        const kw = searchTerm.trim().toLowerCase();
+        const kw = searchTerm.trim();
         const list = presets.filter((item) => {
             if (kindFilter !== 'all' && item.kind !== kindFilter) return false;
             if (groupFilter !== 'all' && (item.group || 'Chung') !== groupFilter) return false;
             if (!kw) return true;
-            const hay = `${item.name} ${item.group || ''} ${item.note || ''} ${summarizePreset(item)}`.toLowerCase();
-            return hay.includes(kw);
+            const hay = `${item.name} ${item.group || ''} ${item.note || ''} ${summarizePreset(item)}`;
+            return checkSmartMatch(hay, kw);
         });
 
         return [...list].sort((a, b) => {

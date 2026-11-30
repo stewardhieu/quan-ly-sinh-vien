@@ -52,25 +52,36 @@ export const ColumnSelectorModal = ({ isOpen, onClose, columns, onSelect, title 
     );
 };
 
-export const MultiValueSelectModal = ({ isOpen, onClose, options, initialValue, currentCondition, onSave, title = 'Chọn giá trị', zIndexClass = 'z-50' }) => {
+export const MultiValueSelectModal = ({ isOpen, onClose, options, optionCounts = null, initialValue, currentCondition, onSave, title = 'Chọn giá trị', zIndexClass = 'z-50' }) => {
     const [searchTerm, setSearchTerm] = useState('');
     const [selected, setSelected] = useState(new Set());
-    const [preferExactEquals, setPreferExactEquals] = useState(true);
+    const [preferExactMode, setPreferExactMode] = useState(true);
+    const wasOpenRef = useRef(false);
     const inputRef = useRef(null);
     const dialogRef = useDialogFocus({ isOpen, onClose, initialFocusRef: inputRef });
 
+    const isSubstringCondition = currentCondition === 'contains' || currentCondition === 'not_contains';
+
     useEffect(() => {
-        if (isOpen) {
+        if (isOpen && !wasOpenRef.current) {
             setSelected(new Set(parseMultiSelectInitialValues(initialValue, options)));
-            setPreferExactEquals(currentCondition === 'contains');
+            setPreferExactMode(isSubstringCondition);
             setSearchTerm('');
         }
-    }, [isOpen, initialValue, options, currentCondition]);
+        wasOpenRef.current = isOpen;
+    }, [isOpen, initialValue, options, isSubstringCondition]);
 
     const handleConfirm = () => {
         const valueString = formatMultiSelectValues(selected);
-        const shouldSwitchToEquals = currentCondition === 'contains' && preferExactEquals && selected.size > 0;
-        onSave(valueString, shouldSwitchToEquals);
+        const suggestedCondition =
+            preferExactMode && selected.size > 0
+                ? currentCondition === 'contains'
+                    ? 'equals'
+                    : currentCondition === 'not_contains'
+                        ? 'not_equals'
+                        : null
+                : null;
+        onSave(valueString, suggestedCondition);
         onClose();
     };
 
@@ -117,36 +128,72 @@ export const MultiValueSelectModal = ({ isOpen, onClose, options, initialValue, 
                         <Search size={16} className="absolute left-3 top-2.5 text-slate-500" aria-hidden="true" />
                         <input ref={inputRef} type="text" className="w-full pl-9 pr-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 outline-none" placeholder="Tìm kiếm..." value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} />
                     </div>
-                    {currentCondition === 'contains' && (
+                    {isSubstringCondition && (
                         <label className="mt-2 flex items-start gap-2 p-2 rounded-lg bg-blue-50 border border-blue-200 text-xs text-blue-900 cursor-pointer">
                             <input
                                 type="checkbox"
-                                checked={preferExactEquals}
-                                onChange={(e) => setPreferExactEquals(e.target.checked)}
+                                checked={preferExactMode}
+                                onChange={(e) => setPreferExactMode(e.target.checked)}
                                 className="mt-0.5 rounded text-blue-900 focus:ring-blue-900 shrink-0"
                             />
                             <span>
-                                <strong>Lọc &quot;Bằng tuyệt đối (=)&quot; cho các mục đã chọn</strong>
-                                <span className="block text-[11px] text-blue-700/90">
-                                    Tránh lẫn giá trị có từ giống nhau (VD: chọn &quot;Thôi học&quot; không bị lẫn &quot;Buộc thôi học&quot;)
-                                </span>
+                                {currentCondition === 'not_contains' ? (
+                                    <>
+                                        <strong>Lọc &quot;Khác (≠)&quot; cho các mục đã chọn</strong>
+                                        <span className="block text-[11px] text-blue-700/90">
+                                            Tránh loại nhầm giá trị có từ giống nhau (VD: loại &quot;Thôi học&quot; không loại nhầm &quot;Buộc thôi học&quot;)
+                                        </span>
+                                    </>
+                                ) : (
+                                    <>
+                                        <strong>Lọc &quot;Bằng tuyệt đối (=)&quot; cho các mục đã chọn</strong>
+                                        <span className="block text-[11px] text-blue-700/90">
+                                            Tránh lẫn giá trị có từ giống nhau (VD: chọn &quot;Thôi học&quot; không bị lẫn &quot;Buộc thôi học&quot;)
+                                        </span>
+                                    </>
+                                )}
                             </span>
                         </label>
                     )}
-                    <div className="flex justify-between mt-2 text-xs text-slate-600">
+                    <div className="flex justify-between items-center gap-2 mt-2 text-xs text-slate-600">
                         <span className="tabular-nums">Đã chọn: {selected.size}</span>
-                        <button onClick={() => setSelected(new Set())} className="text-red-600 hover:underline">Bỏ chọn hết</button>
+                        <div className="flex items-center gap-3">
+                            {allMatchedOptions.length > 0 && allMatchedOptions.length <= 250 && (
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        const next = new Set(selected);
+                                        allMatchedOptions.forEach((opt) => next.add(opt));
+                                        setSelected(next);
+                                    }}
+                                    className="text-blue-700 hover:underline font-medium"
+                                >
+                                    {searchTerm.trim() ? `Chọn tất cả khớp (${allMatchedOptions.length})` : `Chọn tất cả (${allMatchedOptions.length})`}
+                                </button>
+                            )}
+                            <button type="button" onClick={() => setSelected(new Set())} className="text-red-600 hover:underline">Bỏ chọn hết</button>
+                        </div>
                     </div>
                 </div>
                 <div className="flex-1 overflow-y-auto p-2">
                     {filteredOptions.length > 0 ? (
                         <div className="grid grid-cols-1 gap-1">
-                            {filteredOptions.map((opt, idx) => (
-                                <button type="button" key={idx} onClick={() => toggleSelection(opt)} className={`w-full text-left flex items-center gap-3 px-4 py-3 rounded-lg text-sm cursor-pointer transition-colors ${selected.has(opt) ? 'bg-blue-50 text-blue-900 font-medium' : 'hover:bg-slate-50 text-slate-700'}`}>
-                                    {selected.has(opt) ? <CheckSquare size={18} className="text-blue-600 shrink-0" aria-hidden="true" /> : <Square size={18} className="text-slate-400 shrink-0" aria-hidden="true" />}
-                                    <span className="break-words">{opt}</span>
-                                </button>
-                            ))}
+                            {filteredOptions.map((opt) => {
+                                const optCount = optionCounts ? optionCounts[opt] : undefined;
+                                return (
+                                    <button type="button" key={opt} onClick={() => toggleSelection(opt)} className={`w-full text-left flex items-center justify-between gap-3 px-4 py-2.5 rounded-lg text-sm cursor-pointer transition-colors ${selected.has(opt) ? 'bg-blue-50 text-blue-900 font-medium' : 'hover:bg-slate-50 text-slate-700'}`}>
+                                        <span className="flex items-center gap-3 min-w-0">
+                                            {selected.has(opt) ? <CheckSquare size={18} className="text-blue-600 shrink-0" aria-hidden="true" /> : <Square size={18} className="text-slate-400 shrink-0" aria-hidden="true" />}
+                                            <span className="break-words">{opt}</span>
+                                        </span>
+                                        {optCount !== undefined && (
+                                            <span className="text-[11px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 tabular-nums shrink-0">
+                                                {optCount.toLocaleString('vi-VN')}
+                                            </span>
+                                        )}
+                                    </button>
+                                );
+                            })}
                             {allMatchedOptions.length > filteredOptions.length && (
                                 <div className="px-3 py-2 text-center text-[11px] text-slate-500 tabular-nums">
                                     Đang hiện {filteredOptions.length}/{allMatchedOptions.length} giá trị — gõ thêm từ khóa để thu hẹp
